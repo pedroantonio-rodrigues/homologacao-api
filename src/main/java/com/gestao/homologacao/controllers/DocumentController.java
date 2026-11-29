@@ -3,8 +3,9 @@ package com.gestao.homologacao.controllers;
 
 import com.gestao.homologacao.dto.DocumentDownload;
 import com.gestao.homologacao.dto.DocumentResponseDTO;
-import com.gestao.homologacao.enums.DocumentStatus;
+import com.gestao.homologacao.dto.DocumentReviewRequestDTO;
 import com.gestao.homologacao.services.DocumentService;
+import jakarta.validation.Valid;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -46,9 +47,8 @@ public class DocumentController {
     @PatchMapping("/{id}/status")
     public ResponseEntity<DocumentResponseDTO> updateStatus(
             @PathVariable Long id,
-            @RequestParam(name = "status") DocumentStatus status,
-            @RequestParam(required = false) String observation) {
-        return ResponseEntity.ok(documentService.updateStatus(id, status, observation));
+            @RequestBody @Valid DocumentReviewRequestDTO dto) {
+        return ResponseEntity.ok(documentService.updateStatus(id, dto.getStatus(), dto.getObservation()));
     }
 
     // Remove um documento (e seu arquivo físico)

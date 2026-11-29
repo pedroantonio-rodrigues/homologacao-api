@@ -10,6 +10,7 @@ import com.gestao.homologacao.entities.PartnerEmployee;
 import com.gestao.homologacao.enums.DocumentStatus;
 import com.gestao.homologacao.enums.EmployeeStatus;
 import com.gestao.homologacao.exceptions.BlockedActionException;
+import com.gestao.homologacao.exceptions.FileNotFoundException;
 import com.gestao.homologacao.exceptions.ResourceNotFoundException;
 import com.gestao.homologacao.repositories.DocumentHistoryRepository;
 import com.gestao.homologacao.repositories.DocumentRepository;
@@ -114,10 +115,17 @@ public class DocumentService {
         Document doc = documentRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Documento não encontrado com o ID: " + id));
 
+        if (doc.getFilePath() == null) {
+            throw new FileNotFoundException("Arquivo não encontrado para o documento com o ID: " + id);
+        }
+
         Resource resource = fileStorageService.loadFile(doc.getFilePath());
         String contentType = fileStorageService.getContentType(doc.getFilePath());
 
-        return new DocumentDownload(resource, doc.getFileName(), contentType);
+        // Documentos antigos podem não ter o nome original: usa o nome do arquivo armazenado
+        String fileName = doc.getFileName() != null ? doc.getFileName() : resource.getFilename();
+
+        return new DocumentDownload(resource, fileName, contentType);
     }
 
     public DocumentResponseDTO convertToResponseDTO(Document doc) {

@@ -54,7 +54,12 @@ Antes de começar:
 - pare a aplicação e rode os comandos na raiz do projeto;
 - troque `<container>` pelo nome do seu container e `AAAAMMDD-HHMM` pela data e hora atuais;
 - no Git Bash, rode `export MSYS_NO_PATHCONV=1` para os caminhos `/tmp` não serem convertidos;
-- se **qualquer** comando terminar com erro, **pare** e não siga para o próximo.
+- se **qualquer** comando terminar com erro, **pare** e não siga para o próximo;
+- antes de **repetir** o procedimento (ou um passo dele), remova os bancos temporários que tenham ficado de uma tentativa anterior. Eles são apenas cópias; **nunca** remova o `homologacao_db`:
+  ```bash
+  docker exec <container> dropdb -U postgres --if-exists homologacao_verificacao
+  docker exec <container> dropdb -U postgres --if-exists homologacao_referencia
+  ```
 
 1. Faça o backup, copie-o para fora do repositório (ele contém dados pessoais) e apague o arquivo de dentro do container. Se o `pg_dump` ou o `docker cp` falhar, **pare**:
    ```bash
@@ -62,13 +67,13 @@ Antes de começar:
    docker cp <container>:/tmp/homologacao-AAAAMMDD-HHMM.dump ../homologacao-AAAAMMDD-HHMM.dump
    docker exec <container> rm /tmp/homologacao-AAAAMMDD-HHMM.dump
    ```
-2. Verifique o backup **copiado**, restaurando-o em um banco temporário. O `pg_restore` deve terminar sem erro e as contagens dos dois bancos devem ser iguais:
+2. Verifique o backup **copiado**, restaurando-o em um banco temporário. O `pg_restore` deve terminar sem erro e as contagens das seis tabelas devem ser iguais nos dois bancos:
    ```bash
    docker cp ../homologacao-AAAAMMDD-HHMM.dump <container>:/tmp/verificar.dump
    docker exec <container> createdb -U postgres homologacao_verificacao
    docker exec <container> pg_restore -U postgres --exit-on-error -d homologacao_verificacao /tmp/verificar.dump
-   docker exec <container> psql -U postgres -d homologacao_db -c "select (select count(*) from partners), (select count(*) from partner_employees), (select count(*) from documents), (select count(*) from document_history)"
-   docker exec <container> psql -U postgres -d homologacao_verificacao -c "select (select count(*) from partners), (select count(*) from partner_employees), (select count(*) from documents), (select count(*) from document_history)"
+   docker exec <container> psql -U postgres -d homologacao_db -c "select (select count(*) from partners), (select count(*) from partner_employees), (select count(*) from partner_employee_history), (select count(*) from documents), (select count(*) from document_history), (select count(*) from document_types)"
+   docker exec <container> psql -U postgres -d homologacao_verificacao -c "select (select count(*) from partners), (select count(*) from partner_employees), (select count(*) from partner_employee_history), (select count(*) from documents), (select count(*) from document_history), (select count(*) from document_types)"
    docker exec <container> dropdb -U postgres homologacao_verificacao
    docker exec <container> rm /tmp/verificar.dump
    ```
@@ -92,19 +97,33 @@ Antes de começar:
    ```bash
    docker exec <container> psql -U postgres -d homologacao_db -c "drop table flyway_schema_history"
    ```
-6. Confira se a `DB_URL` (no `.env` ou no ambiente) aponta para o banco que você acabou de preparar e execute a aplicação **uma vez** com a opção passada só no comando. Não a grave no `.env`.
+6. Confira se há CNPJs repetidos (ver [CNPJ único](#cnpj-único-migração-v2)). O resultado deve ser vazio; se não for, corrija os cadastros antes de continuar.
+7. Confira se a `DB_URL` (no `.env` ou no ambiente) aponta para o banco que você acabou de preparar e execute a aplicação **uma vez** com a opção passada só no comando. Não a grave no `.env`.
 
-   PowerShell (depois de ver a aplicação subir, encerre com `Ctrl+C` e rode a última linha):
+   PowerShell (depois de ver a aplicação subir, encerre com `Ctrl+C`; o bloco `finally` remove a variável mesmo se a execução falhar ou for interrompida):
    ```powershell
    $env:FLYWAY_BASELINE_ON_MIGRATE = "true"
-   .\mvnw.cmd spring-boot:run
-   Remove-Item Env:FLYWAY_BASELINE_ON_MIGRATE
+   try {
+       .\mvnw.cmd spring-boot:run
+   } finally {
+       Remove-Item Env:FLYWAY_BASELINE_ON_MIGRATE
+   }
    ```
    Git Bash, Linux, macOS (a variável vale apenas para esse comando):
    ```bash
    FLYWAY_BASELINE_ON_MIGRATE=true ./mvnw spring-boot:run
    ```
-   O Flyway registra a versão 1 como *baseline*, sem executar o script nem alterar dados. As próximas execuções são feitas sem a variável.
+   O Flyway registra a versão 1 como *baseline*, sem executar o script nem alterar dados, e em seguida aplica as migrações posteriores (a `V2` cria o índice de CNPJ único, também sem alterar dados). As próximas execuções são feitas sem a variável. Se uma migração posterior falhar, o *baseline* continua registrado: corrija a causa e execute novamente **sem** a variável.
+
+#### CNPJ único (migração V2)
+
+A `V2__cnpj_unico.sql` impede dois parceiros com o mesmo CNPJ, ignorando a pontuação (`12.345.678/0001-95` e `12345678000195` são o mesmo CNPJ). Ela é aplicada automaticamente na próxima execução. Se já houver repetidos, a migração **falha sem apagar ou alterar linhas** e a aplicação não sobe. Para localizá-los (somente leitura):
+
+```bash
+docker exec <container> psql -U postgres -d homologacao_db -c "select nullif(upper(regexp_replace(cnpj, '[^0-9A-Za-z]', '', 'g')), '') as cnpj_sem_mascara, count(*), array_agg(id order by id) as ids from partners group by 1 having count(*) > 1 and nullif(upper(regexp_replace(cnpj, '[^0-9A-Za-z]', '', 'g')), '') is not null"
+```
+
+Decida qual cadastro está correto antes de alterar qualquer dado (há funcionários ligados aos parceiros), faça o backup e só então corrija.
 
 #### Restaurar o backup
 
@@ -121,17 +140,21 @@ Depois, aponte a `DB_URL` para `homologacao_db_restaurado`. O backup feito no pa
 
 #### Baseline aplicado no banco errado
 
-A opção fica desligada por padrão porque, ligada, marca **qualquer** banco não vazio e sem histórico como já estando na versão 1: cria nele a `flyway_schema_history` e aplica as migrações posteriores à `V1`. O `ddl-auto=validate` só atua depois disso; se a aplicação falhar com `Schema-validation: missing table`, o histórico já terá sido criado.
+A opção fica desligada por padrão porque, ligada, marca **qualquer** banco não vazio e sem histórico como já estando na versão 1: cria nele a `flyway_schema_history` e aplica as migrações posteriores à `V1`. O `ddl-auto=validate` só atua depois disso; se a aplicação falhar na `V2` (`relation "partners" does not exist`) ou com `Schema-validation: missing table`, o histórico já terá sido criado.
 
 1. No log, a linha `Database: jdbc:postgresql://...` mostra qual banco foi alterado. Confira o conteúdo do histórico nele:
    ```bash
    docker exec <container> psql -U postgres -d <banco-errado> -c "select installed_rank, version, type, installed_on from flyway_schema_history order by installed_rank"
    ```
-2. Somente se houver **uma única linha**, do tipo `BASELINE`, com `installed_on` no momento da execução indevida, remova a tabela:
+2. Somente se **todas** as linhas tiverem `installed_on` no momento da execução indevida e forem a do tipo `BASELINE`, sozinha ou acompanhada apenas da versão `2`, desfaça a execução. Se houver a linha da versão `2`, remova antes o índice que ela criou:
+   ```bash
+   docker exec <container> psql -U postgres -d <banco-errado> -c "drop index uk_partners_cnpj"
+   ```
+   Depois, remova a tabela:
    ```bash
    docker exec <container> psql -U postgres -d <banco-errado> -c "drop table flyway_schema_history"
    ```
-   Com outras linhas, **não remova**: há migrações registradas ou o histórico já existia; analise antes de qualquer mudança.
+   Com outras linhas, **não remova nada**: há migrações registradas ou o histórico já existia; analise antes de qualquer mudança.
 3. Corrija a `DB_URL`.
 
 ### 3. Executar
@@ -170,7 +193,7 @@ Toda mudança entra em uma nova migração em `src/main/resources/db/migration` 
 
 | Entidade | Descrição |
 |---|---|
-| `Partner` | Empresa parceira: razão social, CNPJ, status (`PENDING`, `APPROVED`, `REJECTED`) |
+| `Partner` | Empresa parceira: razão social, CNPJ (único), status (`PENDING`, `APPROVED`, `REJECTED`) |
 | `PartnerEmployee` | Funcionário do parceiro: nome, CPF (único), cargo, status |
 | `DocumentType` | Tipo de documento (ex.: ASO, NR-35) e se é **obrigatório** |
 | `Document` | Arquivo enviado: tipo, validade, status |
@@ -184,11 +207,11 @@ Toda mudança entra em uma nova migração em `src/main/resources/db/migration` 
 
 ## Fluxo de homologação
 
-1. Cadastrar o parceiro (`POST /partners`).
+1. Cadastrar o parceiro (`POST /partners`). Ele começa como `PENDING`.
 2. Cadastrar os tipos de documento, marcando quais são obrigatórios (`POST /document-types`).
-3. Cadastrar o funcionário no parceiro (`POST /employees/{partnerId}`). Ele começa como `PENDING_DOCUMENTS`.
+3. Cadastrar o funcionário no parceiro (`POST /partners/{partnerId}/employees`). Ele começa como `PENDING_DOCUMENTS`.
 4. Enviar os documentos (`POST /documents/upload`). Cada documento entra como `UNDER_REVIEW`.
-5. Revisar cada documento (`PATCH /documents/{id}/status`) como `VALID` ou `REJECTED`. A mudança fica registrada no histórico.
+5. Revisar cada documento (`PATCH /documents/{id}/status`) como `VALID` ou `REJECTED`; a rejeição exige uma observação. A mudança fica registrada no histórico.
 6. **Homologação automática:** a cada revisão, o sistema verifica se existe um documento `VALID` para **cada** tipo obrigatório. Se existir, o funcionário passa para `HOMOLOGATED` e a mudança fica registrada no histórico.
 7. Ativar o funcionário (`PATCH /employees/{id}/status` com `ACTIVE`).
 
@@ -196,6 +219,8 @@ Toda mudança entra em uma nova migração em `src/main/resources/db/migration` 
 
 - Só é possível **ativar** um funcionário que já esteja `HOMOLOGATED`.
 - Não é possível **excluir documentos** de um funcionário já homologado.
+- A revisão aceita somente `VALID` ou `REJECTED`; em `REJECTED` a observação é obrigatória.
+- Não há dois parceiros com o mesmo CNPJ nem dois funcionários com o mesmo CPF.
 - Toda mudança de status (documento ou funcionário) gera um registro de histórico.
 - Os arquivos são salvos com nome UUID; o nome original é preservado para o download. Há proteção contra path traversal.
 
@@ -204,16 +229,16 @@ Toda mudança entra em uma nova migração em `src/main/resources/db/migration` 
 ### Parceiros — `/partners`
 | Método | Rota | Descrição |
 |---|---|---|
-| GET | `/partners` | Lista parceiros |
-| POST | `/partners` | Cria parceiro |
+| GET | `/partners` | Lista parceiros, paginado |
+| POST | `/partners` | Cria parceiro (`{ "companyName", "cnpj" }`); `id` e status enviados são ignorados |
+| POST | `/partners/{partnerId}/employees` | Cria funcionário no parceiro (`{ "name", "cpf", "position" }`) |
 
 ### Funcionários — `/employees`
 | Método | Rota | Descrição |
 |---|---|---|
-| POST | `/employees/{partnerId}` | Cria funcionário no parceiro (`{ "name", "cpf" }`, CPF com 11 dígitos) |
-| GET | `/employees?status=` | Lista funcionários, com filtro opcional por status |
+| GET | `/employees?status=` | Lista funcionários, paginado, com filtro opcional por status |
 | GET | `/employees/{id}` | Detalhes do funcionário com documentos e histórico |
-| GET | `/employees/pending-review` | Funcionários com documentos aguardando revisão |
+| GET | `/employees/pending-review` | Funcionários com documentos aguardando revisão (sem paginação) |
 | PATCH | `/employees/{id}/status` | Altera o status (`{ "status", "observation" }`) |
 
 ### Tipos de documento — `/document-types`
@@ -230,18 +255,55 @@ Toda mudança entra em uma nova migração em `src/main/resources/db/migration` 
 |---|---|---|
 | POST | `/documents/upload` | Upload multipart (`employeeId`, `typeId`, `file`) |
 | GET | `/documents/employee/{employeeId}` | Documentos de um funcionário |
-| PATCH | `/documents/{id}/status?status=&observation=` | Revisa o documento e dispara a verificação de homologação |
+| PATCH | `/documents/{id}/status` | Revisa o documento (`{ "status", "observation" }`) e dispara a verificação de homologação |
 | GET | `/documents/download/{id}` | Download do arquivo com o nome original |
 | DELETE | `/documents/{id}` | Remove o documento e o arquivo (bloqueado se o funcionário estiver homologado) |
 
+## Validação dos dados
+
+| Campo | Regra |
+|---|---|
+| `companyName`, `name`, `position` | Obrigatórios, até 255 caracteres |
+| `cpf` | Obrigatório: 11 números, **sem máscara**, dígitos verificadores corretos, sem sequência repetida |
+| `cnpj` | Obrigatório: 14 caracteres **sem máscara**, numérico ou alfanumérico (letras maiúsculas nas 12 primeiras posições, 2 dígitos numéricos no fim), dígitos verificadores corretos, sem sequência repetida |
+| `status` da revisão | Obrigatório: `VALID` ou `REJECTED` |
+| `observation` | Até 255 caracteres; obrigatória (não pode estar em branco) na rejeição de documento |
+| Status no JSON | Somente pelo nome (números são recusados) |
+
+O dígito verificador do CNPJ segue o cálculo da Receita Federal para o formato alfanumérico (IN RFB 2.229/2024): módulo 11 com o valor de cada caractere igual ao código ASCII menos 48. Fontes: [perguntas e respostas da Receita Federal](https://www.gov.br/receitafederal/pt-br/centrais-de-conteudo/publicacoes/perguntas-e-respostas/cnpj/cnpj-alfanumerico.pdf) e [manual de cálculo do Serpro](https://serpro.gov.br/menu/noticias/videos/calculodvcnpjalfanaumerico.pdf).
+
+Dados gravados antes dessas regras (CPF ou CNPJ com pontuação, funcionário sem cargo, documento sem nome original) continuam sendo lidos.
+
+## Paginação
+
+`GET /partners` e `GET /employees` aceitam `page` (começa em 0), `size` (padrão 20, máximo 100; valores maiores são reduzidos a 100) e `sort=campo,asc|desc` (padrão `id`; o `id` é sempre usado como desempate). Valores não numéricos em `page` ou `size` caem no padrão.
+
+- Parceiros: `id`, `companyName`, `cnpj`, `partnerStatus`, `createdAt`
+- Funcionários: `id`, `name`, `cpf`, `position`, `status`
+
+```json
+{ "content": [], "page": 0, "size": 20, "totalElements": 0, "totalPages": 0 }
+```
+
 ## Tratamento de erros
 
-O `GlobalExceptionHandler` devolve todos os erros no formato `ApiError`:
+Os erros são devolvidos no formato `ApiError`:
 
-- `ResourceNotFoundException` / `FileNotFoundException` → 404
-- `BlockedActionException` → violação de regra de negócio
-- `FileStorageException` → falha ao gravar ou remover arquivos
-- Erros de validação dos DTOs (`@Valid`)
+```json
+{ "timestamp": "...", "status": 400, "error": "Erro de Validação", "message": "...", "fields": [ { "field": "cpf", "message": "..." } ] }
+```
+
+`fields` é preenchido nos erros de validação do corpo; nos demais é `null`.
+
+| Status | Situação |
+|---|---|
+| 400 | Validação, JSON ou enum inválido, parâmetro ausente ou de tipo errado, campo de ordenação não permitido |
+| 403 | Regra de negócio violada (`BlockedActionException`) |
+| 404 | Registro, arquivo ou rota inexistente |
+| 405 / 415 | Método ou tipo de conteúdo não aceito |
+| 409 | CNPJ ou CPF repetido, ou registro em uso (a mensagem do banco não é exposta) |
+| 413 | Upload acima do limite |
+| 500 | Falha de armazenamento ou erro inesperado (sem detalhes internos) |
 
 ## Estrutura do projeto
 
@@ -254,7 +316,8 @@ src/main/java/com/gestao/homologacao
 ├── enums/          # Status de parceiro, funcionário e documento
 ├── exceptions/     # Exceções e handler global
 ├── repositories/   # Spring Data JPA
-└── services/       # Regras de negócio e armazenamento de arquivos
+├── services/       # Regras de negócio e armazenamento de arquivos
+└── validation/     # Anotações de validação (CPF, CNPJ, revisão de documento)
 ```
 
 ## Limitações conhecidas / próximos passos
@@ -262,3 +325,4 @@ src/main/java/com/gestao/homologacao
 - **Sem autenticação:** o `SecurityConfig` libera todas as rotas (`permitAll`) e o CSRF está desabilitado.
 - **Expiração de documentos:** o campo `expirationDate` existe, mas ainda não há rotina que marque documentos como `EXPIRED`.
 - **Isolamento dos testes (pendência):** variáveis `SPRING_DATASOURCE_*` no ambiente sobrepõem a URL inválida da configuração de teste; um teste sem o container conectaria no banco externo e aplicaria as migrações nele.
+- **CPF antigo com máscara:** a unicidade do CPF compara o texto gravado; um CPF antigo com pontuação não impede o cadastro do mesmo número sem pontuação.

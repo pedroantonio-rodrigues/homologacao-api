@@ -15,7 +15,8 @@ import com.gestao.homologacao.repositories.PartnerEmployeeRepository;
 import jakarta.transaction.Transactional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -28,14 +29,19 @@ public class PartnerEmployeeService {
 
     private static final Logger logger = LoggerFactory.getLogger(PartnerEmployeeService.class);
 
-    @Autowired
-    private PartnerEmployeeRepository partnerEmployeeRepository;
+    private static final List<String> SORTABLE_FIELDS = List.of("id", "name", "cpf", "position", "status");
 
-    @Autowired
-    private DocumentTypeRepository documentTypeRepository;
+    private final PartnerEmployeeRepository partnerEmployeeRepository;
+    private final DocumentTypeRepository documentTypeRepository;
+    private final PartnerRepository partnerRepository;
 
-    @Autowired
-    private PartnerRepository partnerRepository;
+    public PartnerEmployeeService(PartnerEmployeeRepository partnerEmployeeRepository,
+                                  DocumentTypeRepository documentTypeRepository,
+                                  PartnerRepository partnerRepository) {
+        this.partnerEmployeeRepository = partnerEmployeeRepository;
+        this.documentTypeRepository = documentTypeRepository;
+        this.partnerRepository = partnerRepository;
+    }
 
     @Transactional
     public void checkHomologation(Long employeeId) {
@@ -104,8 +110,11 @@ public class PartnerEmployeeService {
         dto.setId(partnerEmployee.getId());
         dto.setName(partnerEmployee.getName());
         dto.setCpf(partnerEmployee.getCpf());
+        dto.setPosition(partnerEmployee.getPosition());
         dto.setObservation(partnerEmployee.getObservation());
-        dto.setStatus(partnerEmployee.getStatus().toString());
+        if (partnerEmployee.getStatus() != null) {
+            dto.setStatus(partnerEmployee.getStatus().toString());
+        }
 
         // Pegando apenas o nome da empresa parceira
         if (partnerEmployee.getPartner() != null) {
@@ -137,8 +146,12 @@ public class PartnerEmployeeService {
                         DocumentResponseDTO d = new DocumentResponseDTO();
                         d.setId(doc.getId());
                         d.setFileName(doc.getFileName());
-                        d.setStatus(doc.getStatus().toString());
-                        d.setTypeName(doc.getDocumentType().getName()); // nome do tipo de documento
+                        if (doc.getStatus() != null) {
+                            d.setStatus(doc.getStatus().toString());
+                        }
+                        if (doc.getDocumentType() != null) {
+                            d.setTypeName(doc.getDocumentType().getName()); // nome do tipo de documento
+                        }
                         d.setUploadDate(doc.getUploadDate());
                         return d;
                     })
@@ -188,6 +201,7 @@ public class PartnerEmployeeService {
         PartnerEmployee employee = new PartnerEmployee();
         employee.setName(dto.getName());
         employee.setCpf(dto.getCpf());
+        employee.setPosition(dto.getPosition());
         employee.setStatus(EmployeeStatus.PENDING_DOCUMENTS); // Status de inicio padrão
 
         PartnerEmployee savedEmployee = partnerRepository.findById(partnerId)
@@ -202,6 +216,25 @@ public class PartnerEmployeeService {
 
 
 
+    // A conversão para DTO acontece dentro da transação, pois acessa coleções carregadas sob demanda
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
+    public PageResponseDTO<PartnerEmployeeResponseDTO> list(EmployeeStatus status, Pageable pageable) {
+        Pageable validated = PageRequests.validate(pageable, SORTABLE_FIELDS);
+        Page<PartnerEmployee> employees = status != null
+                ? partnerEmployeeRepository.findByStatus(status, validated)
+                : partnerEmployeeRepository.findAll(validated);
+
+        return PageResponseDTO.from(employees.map(this::convertToResponseDTO));
+    }
+
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
+    public PartnerEmployeeResponseDTO findById(Long id) {
+        PartnerEmployee employee = partnerEmployeeRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Funcionário não encontrado com o ID: " + id));
+        return convertToResponseDTO(employee);
+    }
+
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
     public List<PartnerEmployeeResponseDTO> getPendingEmployees() {
         List<PartnerEmployee> pendingEmployees = partnerEmployeeRepository.findEmployeesWithPendingDocuments();
 
