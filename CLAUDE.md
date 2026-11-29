@@ -21,7 +21,7 @@ Java 21, Spring Boot 3.3.0 (Web, Data JPA, Validation, Security), PostgreSQL 18,
 - `JAVA_HOME` precisa apontar para um JDK 21. Se o padrão da máquina for outro, definir apenas no terminal, sem alterar a configuração global.
 - Executar exige PostgreSQL 18 e `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`: variáveis de ambiente ou `.env` na raiz (modelo em `.env.example`; carregado por `spring.config.import`). API em `:8080`, Swagger em `/swagger`.
 - Banco criado antes do Flyway exige um passo único (README, "Banco criado antes do Flyway"). No restante do tempo, `FLYWAY_BASELINE_ON_MIGRATE` fica desligado.
-- Testes exigem o Docker em execução. Todo `@SpringBootTest` deve ter `@Import(TestcontainersConfiguration.class)`; `src/test/resources/config/application.properties` aponta para um host inválido para que nenhum teste use o banco local.
+- Testes exigem o Docker em execução. Todo `@SpringBootTest` deve ter `@Import(TestcontainersConfiguration.class)`; `src/test/resources/config/application.properties` aponta para um host inválido, para que um teste sem o container falhe; variáveis `SPRING_DATASOURCE_*` no ambiente sobrepõem essa proteção (pendência).
 - CI: `.github/workflows/ci.yml`, job `build-and-test` (não adicionar `name:` ao job: o id é o check a exigir na proteção de branch).
 
 ## Arquitetura
@@ -101,7 +101,7 @@ Não trate as lacunas acima como comportamento desejado. Há **regras aprovadas*
 
 - **Toda mudança de status (documento ou funcionário) gera histórico.** Vale para qualquer caminho novo ou alterado.
 - **Toda mudança de schema é uma nova migração Flyway** em `src/main/resources/db/migration` (`V2__descricao.sql` em diante). Nunca editar migração já aplicada, inclusive a `V1__baseline.sql`. O Hibernate usa `ddl-auto=validate`.
-- **Fluxo de trabalho:** seguir o padrão do time em [CONTRIBUTING.md](CONTRIBUTING.md) (GitHub Project, branches `DEV-N` a partir de `develop`, commits completos com mensagem curta em português e sem assinatura, pull request; **sem merge sem aprovação**).
+- **Fluxo de trabalho:** seguir o padrão do time em [CONTRIBUTING.md](CONTRIBUTING.md) (GitHub Project, branches `DEV-N` a partir de `develop`, commits completos com mensagem curta em português e sem assinatura, pull request; merge em `develop` somente com revisor aprovando e CI verde, e as exceções que exigem o dono do projeto estão no padrão).
 - Preservar alterações não commitadas do usuário; adicionar arquivos ao commit pelo nome.
 - **Não inventar nomes de classes ou métodos:** conferir no código antes de citar ou chamar.
 - **Ambiguidade de negócio deve ser perguntada**, não presumida.
