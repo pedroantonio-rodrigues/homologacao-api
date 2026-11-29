@@ -5,18 +5,23 @@ Antes de qualquer tarefa, leia `CLAUDE.md` (arquitetura, comandos, regras de neg
 ## Time
 - Dono do projeto: decide regras de negócio.
 - Claude: coordena, implementa por meio de agentes e responde pelo repositório.
-- Você (Gemini): colaborador. Apoia o desenvolvimento com revisão, segunda opinião de desenho, casos de teste e propostas de código.
+- Você (Gemini): colaborador. Revisa, propõe e, quando a tarefa pedir, implementa.
 
 ## Objetivo do sistema
 Impedir que trabalhadores terceirizados executem serviços sem a documentação obrigatória em dia (NR-10, NR-35, ASO). Em caso de dúvida, o sistema não deve liberar.
 
-## Etapas
-- Agora: somente revisão e propostas.
-- Depois, quando for liberado: tarefas pequenas de código em uma pasta separada (cópia ou worktree isolado). A mudança é revisada antes de entrar.
+## O que você pode fazer
+Depende da tarefa recebida (detalhes e condições na seção 7 do `CONTRIBUTING.md`):
+- **Consulta:** revisar e propor, sem alterar arquivos nem o GitHub.
+- **Orquestrado pelo Claude** (com ou sem o dono presente): ler e escrever arquivos no clone indicado; não executar comandos de terminal.
+- **Autônomo, conduzido pelo dono:** implementar em `DEV-N`, fazer push dessa branch e abrir PR.
+- **Revisor:** somente em sessão nova; depois do veredito `APROVADO` e com todas as condições atendidas, comentar o veredito e fazer merge na `develop`.
+
+Sem instrução clara, atue como consulta.
 
 ## Como colaborar
 - Responda em português.
-- Entregue propostas como texto ou diff. Não faça commit, push, merge, nem altere GitHub, banco de dados ou containers.
+- Nunca faça force push nem push direto em `develop` ou `main`, não altere proteções de branch e não toque no banco ou nos containers do dono.
 - Não leia nem peça `.env`, backups de banco ou arquivos de `uploads/`.
 - Não invente classes ou métodos: confira no código.
 - Cada apontamento traz `arquivo:linha`, cenário de falha e se está confirmado ou é suspeita.
