@@ -1,11 +1,14 @@
 package com.gestao.homologacao;
 
+import com.gestao.homologacao.entities.DocumentType;
 import com.gestao.homologacao.entities.Partner;
 import com.gestao.homologacao.entities.PartnerEmployee;
+import com.gestao.homologacao.enums.DocumentStatus;
 import com.gestao.homologacao.enums.EmployeeStatus;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpHeaders;
 
@@ -17,6 +20,7 @@ import static org.springframework.http.HttpMethod.PATCH;
 import static org.springframework.http.HttpMethod.POST;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -139,6 +143,8 @@ class PartnerEmployeeControllerTest extends ApiIntegrationTest {
     @Test
     void deveAlterarOStatusGerandoHistorico() throws Exception {
         PartnerEmployee employee = criarFuncionario("Maria", CPF, EmployeeStatus.HOMOLOGATED);
+        DocumentType aso = criarTipo("ASO", true);
+        criarDocumento(employee, aso, DocumentStatus.VALID);
 
         enviar(PATCH, "/employees/" + employee.getId() + "/status",
                 Map.of("status", "ACTIVE", "observation", "a".repeat(255)))
@@ -150,10 +156,141 @@ class PartnerEmployeeControllerTest extends ApiIntegrationTest {
     }
 
     @Test
-    void naoDeveAtivarFuncionarioNaoHomologado() throws Exception {
-        PartnerEmployee employee = criarFuncionario("Maria", CPF, EmployeeStatus.PENDING_DOCUMENTS);
+    void naoDeveAtivarFuncionarioHomologadoSemElegibilidadeSemAlterarNada() throws Exception {
+        // Caso 1: sem tipo obrigatório cadastrado
+        PartnerEmployee semTipo = criarFuncionario("Maria", CPF, EmployeeStatus.HOMOLOGATED);
+        esperarErro(enviar(PATCH, "/employees/" + semTipo.getId() + "/status", Map.of("status", "ACTIVE")), 403);
+        Assertions.assertEquals("HOMOLOGATED",
+                jdbcTemplate.queryForObject("select status from partner_employees where id = " + semTipo.getId(), String.class));
+        Assertions.assertEquals(0, contar("partner_employee_history"));
 
-        esperarErro(enviar(PATCH, "/employees/" + employee.getId() + "/status", Map.of("status", "ACTIVE")), 403);
+        // Caso 2: tipo obrigatório cadastrado, mas documento ainda em revisão
+        DocumentType aso = criarTipo("ASO", true);
+        criarDocumento(semTipo, aso, DocumentStatus.UNDER_REVIEW);
+        esperarErro(enviar(PATCH, "/employees/" + semTipo.getId() + "/status", Map.of("status", "ACTIVE")), 403);
+        Assertions.assertEquals("HOMOLOGATED",
+                jdbcTemplate.queryForObject("select status from partner_employees where id = " + semTipo.getId(), String.class));
+        Assertions.assertEquals(0, contar("partner_employee_history"));
+    }
+
+    @Test
+    void naoDeveAtivarFuncionarioNaoHomologado() throws Exception {
+        DocumentType aso = criarTipo("ASO", true);
+        for (EmployeeStatus inicial : List.of(EmployeeStatus.PENDING_DOCUMENTS, EmployeeStatus.INACTIVE)) {
+            limparBanco();
+            DocumentType tipo = criarTipo("ASO", true);
+            PartnerEmployee employee = criarFuncionario("Maria", CPF, inicial);
+            criarDocumento(employee, tipo, DocumentStatus.VALID);
+
+            esperarErro(enviar(PATCH, "/employees/" + employee.getId() + "/status", Map.of("status", "ACTIVE")), 403);
+            Assertions.assertEquals(inicial.name(),
+                    jdbcTemplate.queryForObject("select status from partner_employees", String.class));
+            Assertions.assertEquals(0, contar("partner_employee_history"));
+        }
+        Assertions.assertNotNull(aso);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = EmployeeStatus.class, names = {"PENDING_DOCUMENTS", "HOMOLOGATED", "ACTIVE"})
+    void deveInativarAPartirDeQualquerOutroStatusGerandoHistorico(EmployeeStatus statusInicial) throws Exception {
+        PartnerEmployee employee = criarFuncionario("Maria", CPF, statusInicial);
+
+        enviar(PATCH, "/employees/" + employee.getId() + "/status",
+                Map.of("status", "INACTIVE", "observation", "Desligamento"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("INACTIVE"))
+                .andExpect(jsonPath("$.histories[0].oldStatus").value(statusInicial.name()))
+                .andExpect(jsonPath("$.histories[0].newStatus").value("INACTIVE"))
+                .andExpect(jsonPath("$.histories[0].observation").value("Desligamento"));
+
+        Assertions.assertEquals(1, contar("partner_employee_history"));
+    }
+
+    @ParameterizedTest
+    @EnumSource(EmployeeStatus.class)
+    void naoDeveAceitarHomologatedPendingDocumentsOuStatusAtualNoPatch(EmployeeStatus statusInicial) throws Exception {
+        PartnerEmployee employee = criarFuncionario("Maria", CPF, statusInicial);
+        DocumentType aso = criarTipo("ASO", true);
+        criarDocumento(employee, aso, DocumentStatus.VALID);
+
+        for (EmployeeStatus recusado : List.of(
+                EmployeeStatus.HOMOLOGATED, EmployeeStatus.PENDING_DOCUMENTS, statusInicial)) {
+            esperarErro(enviar(PATCH, "/employees/" + employee.getId() + "/status",
+                    Map.of("status", recusado.name())), 403);
+        }
+
+        Assertions.assertEquals(statusInicial.name(),
+                jdbcTemplate.queryForObject("select status from partner_employees", String.class));
+        Assertions.assertEquals(0, contar("partner_employee_history"));
+    }
+
+    @Test
+    void deveReativarInativoElegivelComoHomologatedComHistorico() throws Exception {
+        PartnerEmployee employee = criarFuncionario("Maria", CPF, EmployeeStatus.INACTIVE);
+        DocumentType aso = criarTipo("ASO", true);
+        criarDocumento(employee, aso, DocumentStatus.VALID);
+        String obs = "a".repeat(255);
+
+        enviar(POST, "/employees/" + employee.getId() + "/reactivation", Map.of("observation", obs))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("HOMOLOGATED"))
+                .andExpect(jsonPath("$.observation").value(obs))
+                .andExpect(jsonPath("$.histories[0].oldStatus").value("INACTIVE"))
+                .andExpect(jsonPath("$.histories[0].newStatus").value("HOMOLOGATED"))
+                .andExpect(jsonPath("$.histories[0].observation").value(obs));
+
+        Assertions.assertEquals(1, contar("partner_employee_history"));
+    }
+
+    @Test
+    void deveReativarInativoNaoElegivelComoPendingDocumentsComOuSemCorpo() throws Exception {
+        // Sem corpo HTTP
+        PartnerEmployee semCorpo = criarFuncionario("Maria", CPF, EmployeeStatus.INACTIVE);
+        criarTipo("ASO", true);
+
+        mockMvc.perform(post("/employees/" + semCorpo.getId() + "/reactivation"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PENDING_DOCUMENTS"))
+                .andExpect(jsonPath("$.histories[0].oldStatus").value("INACTIVE"))
+                .andExpect(jsonPath("$.histories[0].newStatus").value("PENDING_DOCUMENTS"));
+
+        // Com JSON vazio e sem nenhum tipo obrigatório no sistema
+        limparBanco();
+        PartnerEmployee semTipoObrigatorio = criarFuncionario("João", CPF, EmployeeStatus.INACTIVE);
+        DocumentType opcional = criarTipo("Crachá", false);
+        criarDocumento(semTipoObrigatorio, opcional, DocumentStatus.VALID);
+
+        enviar(POST, "/employees/" + semTipoObrigatorio.getId() + "/reactivation", Map.of())
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PENDING_DOCUMENTS"));
+
+        Assertions.assertEquals(1, contar("partner_employee_history"));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = EmployeeStatus.class, names = {"PENDING_DOCUMENTS", "HOMOLOGATED", "ACTIVE"})
+    void naoDeveReativarFuncionarioQueNaoEstaInativo(EmployeeStatus statusInicial) throws Exception {
+        PartnerEmployee employee = criarFuncionario("Maria", CPF, statusInicial);
+
+        esperarErro(enviar(POST, "/employees/" + employee.getId() + "/reactivation", Map.of()), 403);
+
+        Assertions.assertEquals(statusInicial.name(),
+                jdbcTemplate.queryForObject("select status from partner_employees", String.class));
+        Assertions.assertEquals(0, contar("partner_employee_history"));
+    }
+
+    @Test
+    void deveValidarObservacaoCorpoEExistenciaNaReativacao() throws Exception {
+        esperarErro(enviar(POST, "/employees/999/reactivation", Map.of()), 404);
+
+        PartnerEmployee employee = criarFuncionario("Maria", CPF, EmployeeStatus.INACTIVE);
+
+        esperarErroNoCampo(enviar(POST, "/employees/" + employee.getId() + "/reactivation",
+                Map.of("observation", "a".repeat(256))), "observation");
+        esperarErro(enviar(POST, "/employees/" + employee.getId() + "/reactivation", "{"), 400);
+
+        Assertions.assertEquals("INACTIVE",
+                jdbcTemplate.queryForObject("select status from partner_employees", String.class));
         Assertions.assertEquals(0, contar("partner_employee_history"));
     }
 

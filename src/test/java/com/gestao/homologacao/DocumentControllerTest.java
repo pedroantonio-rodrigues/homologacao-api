@@ -208,4 +208,133 @@ class DocumentControllerTest extends ApiIntegrationTest {
         esperarErro(mockMvc.perform(post("/documents/upload").param("employeeId", "1").param("typeId", "1")), 400);
         Assertions.assertEquals(0, contar("documents"));
     }
+
+    @Test
+    void deveRebaixarHomologadoEAtivoParaPendingDocumentsAoRevogarDocumentoValido() throws Exception {
+        DocumentType aso = criarTipo("ASO", true);
+
+        PartnerEmployee homologado = criarFuncionario("Maria", "52998224725", EmployeeStatus.HOMOLOGATED);
+        Document docHomologado = criarDocumento(homologado, aso, DocumentStatus.VALID);
+
+        PartnerEmployee ativo = criarFuncionario("João", "11144477735", EmployeeStatus.ACTIVE);
+        Document docAtivo = criarDocumento(ativo, aso, DocumentStatus.VALID);
+
+        enviar(PATCH, rotaDeRevisao(docHomologado), Map.of("status", "REJECTED", "observation", "Vencido"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("REJECTED"));
+        enviar(PATCH, rotaDeRevisao(docAtivo), Map.of("status", "REJECTED", "observation", "Ilegível"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("REJECTED"));
+
+        Assertions.assertEquals("PENDING_DOCUMENTS",
+                jdbcTemplate.queryForObject("select status from partner_employees where id = " + homologado.getId(), String.class));
+        Assertions.assertEquals("PENDING_DOCUMENTS",
+                jdbcTemplate.queryForObject("select status from partner_employees where id = " + ativo.getId(), String.class));
+
+        List<Map<String, Object>> historicos = linhas(
+                "select employee_id, old_status, new_status from partner_employee_history order by id");
+        Assertions.assertEquals(2, historicos.size());
+        Assertions.assertEquals("HOMOLOGATED", historicos.get(0).get("old_status"));
+        Assertions.assertEquals("PENDING_DOCUMENTS", historicos.get(0).get("new_status"));
+        Assertions.assertEquals("ACTIVE", historicos.get(1).get("old_status"));
+        Assertions.assertEquals("PENDING_DOCUMENTS", historicos.get(1).get("new_status"));
+    }
+
+    @Test
+    void naoDeveAlterarStatusNemGravarHistoricoSeOutroDocumentoObrigatorioContinuaValido() throws Exception {
+        DocumentType aso = criarTipo("ASO", true);
+        PartnerEmployee ativo = criarFuncionario("Maria", "52998224725", EmployeeStatus.ACTIVE);
+        Document docAntigo = criarDocumento(ativo, aso, DocumentStatus.VALID);
+        criarDocumento(ativo, aso, DocumentStatus.VALID);
+
+        enviar(PATCH, rotaDeRevisao(docAntigo), Map.of("status", "REJECTED", "observation", "Substituído"))
+                .andExpect(status().isOk());
+
+        Assertions.assertEquals("ACTIVE",
+                jdbcTemplate.queryForObject("select status from partner_employees", String.class));
+        Assertions.assertEquals(0, contar("partner_employee_history"));
+    }
+
+    @Test
+    void naoDeveAlterarFuncionarioInativoAoRevisarDocumento() throws Exception {
+        DocumentType aso = criarTipo("ASO", true);
+        PartnerEmployee inativo = criarFuncionario("Maria", "52998224725", EmployeeStatus.INACTIVE);
+        Document doc = criarDocumento(inativo, aso, DocumentStatus.UNDER_REVIEW);
+
+        enviar(PATCH, rotaDeRevisao(doc), Map.of("status", "VALID"))
+                .andExpect(status().isOk());
+        enviar(PATCH, rotaDeRevisao(doc), Map.of("status", "REJECTED", "observation", "Rejeitado"))
+                .andExpect(status().isOk());
+
+        Assertions.assertEquals("INACTIVE",
+                jdbcTemplate.queryForObject("select status from partner_employees", String.class));
+        Assertions.assertEquals(0, contar("partner_employee_history"));
+    }
+
+    @Test
+    void deveReavaliarFuncionarioNaMesmaTransacaoAoExcluirDocumento() throws Exception {
+        DocumentType aso = criarTipo("ASO", true);
+        PartnerEmployee ativoInconsistente = criarFuncionario("Maria", "52998224725", EmployeeStatus.ACTIVE);
+        Document doc = criarDocumento(ativoInconsistente, aso, DocumentStatus.UNDER_REVIEW);
+
+        mockMvc.perform(delete("/documents/" + doc.getId()))
+                .andExpect(status().isNoContent());
+
+        Assertions.assertEquals(0, contar("documents"));
+        Assertions.assertEquals("PENDING_DOCUMENTS",
+                jdbcTemplate.queryForObject("select status from partner_employees", String.class));
+        List<Map<String, Object>> historico = linhas("select old_status, new_status from partner_employee_history");
+        Assertions.assertEquals(1, historico.size());
+        Assertions.assertEquals("ACTIVE", historico.get(0).get("old_status"));
+        Assertions.assertEquals("PENDING_DOCUMENTS", historico.get(0).get("new_status"));
+    }
+
+    @Test
+    void naoDeveCausarErroNemTornarElegivelComDocumentTypeOuEmployeeNuloEmDadoAntigo() throws Exception {
+        criarTipo("ASO", true);
+        DocumentType opcional = criarTipo("Crachá", false);
+        PartnerEmployee pendente = criarFuncionario("Maria", "52998224725", EmployeeStatus.PENDING_DOCUMENTS);
+
+        // Documento antigo VALID sem document_type_id
+        jdbcTemplate.update("insert into documents (file_name, file_path, status, employee_id, document_type_id) "
+                + "values ('antigo.pdf', 'inexistente.pdf', 'VALID', ?, null)", pendente.getId());
+        Document docOpcional = criarDocumento(pendente, opcional, DocumentStatus.UNDER_REVIEW);
+
+        enviar(PATCH, rotaDeRevisao(docOpcional), Map.of("status", "VALID"))
+                .andExpect(status().isOk());
+        Assertions.assertEquals("PENDING_DOCUMENTS",
+                jdbcTemplate.queryForObject("select status from partner_employees where id = " + pendente.getId(), String.class));
+        Assertions.assertEquals(0, contar("partner_employee_history"));
+
+        // Documentos antigos órfãos (employee_id = null, document_type_id = null)
+        Long idOrfaoRevisao = jdbcTemplate.queryForObject(
+                "insert into documents (file_name, file_path, status, employee_id, document_type_id) "
+                        + "values ('orfao1.pdf', 'inexistente.pdf', 'UNDER_REVIEW', null, null) returning id",
+                Long.class);
+        Long idOrfaoExclusao = jdbcTemplate.queryForObject(
+                "insert into documents (file_name, file_path, status, employee_id, document_type_id) "
+                        + "values ('orfao2.pdf', 'inexistente.pdf', 'UNDER_REVIEW', null, null) returning id",
+                Long.class);
+
+        enviar(PATCH, "/documents/" + idOrfaoRevisao + "/status", Map.of("status", "VALID"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("VALID"));
+
+        mockMvc.perform(delete("/documents/" + idOrfaoExclusao))
+                .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void deveConcluirExclusaoMesmoQuandoFalhaAoApagarArquivoFisicoAposCommit() throws Exception {
+        PartnerEmployee pendente = criarFuncionario("Maria", "52998224725", EmployeeStatus.PENDING_DOCUMENTS);
+        DocumentType aso = criarTipo("ASO", true);
+        Document doc = criarDocumento(pendente, aso, DocumentStatus.UNDER_REVIEW);
+        // Caminho fora do diretório dispara FileStorageException determinística dentro do afterCommit
+        jdbcTemplate.update("update documents set file_path = '../falha-pos-commit.pdf' where id = ?", doc.getId());
+
+        mockMvc.perform(delete("/documents/" + doc.getId()))
+                .andExpect(status().isNoContent());
+
+        Assertions.assertEquals(0, contar("documents"));
+    }
 }

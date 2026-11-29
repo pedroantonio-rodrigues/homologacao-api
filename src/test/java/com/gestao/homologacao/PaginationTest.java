@@ -1,5 +1,6 @@
 package com.gestao.homologacao;
 
+import com.gestao.homologacao.entities.Document;
 import com.gestao.homologacao.entities.DocumentType;
 import com.gestao.homologacao.entities.Partner;
 import com.gestao.homologacao.entities.PartnerEmployee;
@@ -43,11 +44,19 @@ class PaginationTest extends ApiIntegrationTest {
                     "cpf-" + i, EmployeeStatus.PENDING_DOCUMENTS);
             employee.setPartner(partner);
             partnerEmployeeRepository.save(employee);
-            criarDocumento(employee, aso, DocumentStatus.UNDER_REVIEW);
-            criarDocumento(employee, nr10, DocumentStatus.UNDER_REVIEW);
-            String statusFinal = i % 2 == 0 ? "INACTIVE" : "PENDING_DOCUMENTS";
-            for (String novoStatus : new String[]{"INACTIVE", statusFinal}) {
-                enviar(HttpMethod.PATCH, "/employees/" + employee.getId() + "/status", Map.of("status", novoStatus))
+            if (i % 2 == 0) {
+                criarDocumento(employee, aso, DocumentStatus.VALID);
+                Document docNr10 = criarDocumento(employee, nr10, DocumentStatus.UNDER_REVIEW);
+                enviar(HttpMethod.PATCH, "/documents/" + docNr10.getId() + "/status", Map.of("status", "VALID"))
+                        .andExpect(status().isOk());
+                enviar(HttpMethod.PATCH, "/employees/" + employee.getId() + "/status", Map.of("status", "INACTIVE"))
+                        .andExpect(status().isOk());
+            } else {
+                criarDocumento(employee, aso, DocumentStatus.UNDER_REVIEW);
+                criarDocumento(employee, nr10, DocumentStatus.UNDER_REVIEW);
+                enviar(HttpMethod.PATCH, "/employees/" + employee.getId() + "/status", Map.of("status", "INACTIVE"))
+                        .andExpect(status().isOk());
+                enviar(HttpMethod.POST, "/employees/" + employee.getId() + "/reactivation", Map.of())
                         .andExpect(status().isOk());
             }
         }

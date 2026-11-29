@@ -1,106 +1,134 @@
 package com.gestao.homologacao.services;
 
 import com.gestao.homologacao.dto.*;
-import com.gestao.homologacao.entities.Document;
-import com.gestao.homologacao.entities.DocumentType;
 import com.gestao.homologacao.entities.PartnerEmployee;
 import com.gestao.homologacao.entities.PartnerEmployeeHistory;
-import com.gestao.homologacao.enums.DocumentStatus;
 import com.gestao.homologacao.enums.EmployeeStatus;
 import com.gestao.homologacao.exceptions.BlockedActionException;
 import com.gestao.homologacao.exceptions.ResourceNotFoundException;
+import com.gestao.homologacao.repositories.DocumentRepository;
 import com.gestao.homologacao.repositories.DocumentTypeRepository;
-import com.gestao.homologacao.repositories.PartnerRepository;
 import com.gestao.homologacao.repositories.PartnerEmployeeRepository;
-import jakarta.transaction.Transactional;
+import com.gestao.homologacao.repositories.PartnerRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.Collectors;
+import java.util.Set;
 
 @Service
 public class PartnerEmployeeService {
 
     private static final Logger logger = LoggerFactory.getLogger(PartnerEmployeeService.class);
 
+    private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+
     private static final List<String> SORTABLE_FIELDS = List.of("id", "name", "cpf", "position", "status");
 
     private final PartnerEmployeeRepository partnerEmployeeRepository;
     private final DocumentTypeRepository documentTypeRepository;
+    private final DocumentRepository documentRepository;
     private final PartnerRepository partnerRepository;
 
     public PartnerEmployeeService(PartnerEmployeeRepository partnerEmployeeRepository,
                                   DocumentTypeRepository documentTypeRepository,
+                                  DocumentRepository documentRepository,
                                   PartnerRepository partnerRepository) {
         this.partnerEmployeeRepository = partnerEmployeeRepository;
         this.documentTypeRepository = documentTypeRepository;
+        this.documentRepository = documentRepository;
         this.partnerRepository = partnerRepository;
     }
 
     @Transactional
-    public void checkHomologation(Long employeeId) {
+    public void lockTypesForStatusDecision() {
+        documentTypeRepository.lockInShareMode();
+    }
 
-        PartnerEmployee employee = partnerEmployeeRepository.findById(employeeId)
+    @Transactional
+    public PartnerEmployee lockForStatusDecision(Long employeeId) {
+        documentTypeRepository.lockInShareMode();
+        return partnerEmployeeRepository.findByIdForUpdate(employeeId)
                 .orElseThrow(() -> new ResourceNotFoundException("Funcionário não encontrado com o ID: " + employeeId));
+    }
 
-        // Se ja estiver homologado ou ativo não precisa checar novamente
-        if (employee.getStatus() == EmployeeStatus.HOMOLOGATED || employee.getStatus() == EmployeeStatus.ACTIVE) {
+    @Transactional
+    public void checkHomologation(Long employeeId) {
+        PartnerEmployee employee = lockForStatusDecision(employeeId);
+        List<Long> requiredTypeIds = documentTypeRepository.findRequiredIds();
+        evaluateEmployeeStatus(employee, requiredTypeIds);
+    }
+
+    @Transactional
+    public void reevaluateAllEmployees() {
+        documentTypeRepository.lockInShareMode();
+        List<PartnerEmployee> employees = partnerEmployeeRepository.findAllOrderByIdForUpdate();
+        List<Long> requiredTypeIds = documentTypeRepository.findRequiredIds();
+        for (PartnerEmployee employee : employees) {
+            evaluateEmployeeStatus(employee, requiredTypeIds);
+        }
+    }
+
+    private void evaluateEmployeeStatus(PartnerEmployee employee, List<Long> requiredTypeIds) {
+        EmployeeStatus currentStatus = employee.getStatus();
+        if (currentStatus == null || currentStatus == EmployeeStatus.INACTIVE) {
             return;
         }
 
-        // Busca dinamicamente os IDs dos tipos de documentos obrigatórios
-        List<Long> requiredTypes = documentTypeRepository.findAll().stream()
-                .filter(type -> Boolean.TRUE.equals(type.getRequired()))
-                .map(DocumentType::getId)
-                .collect(Collectors.toList());
+        EmployeeStatus statusByEligibility = resolveStatusByEligibility(employee.getId(), requiredTypeIds);
+        String today = LocalDateTime.now().format(DATE_FORMATTER);
 
-        // Se não houver documentos obrigatórios configurados, não faz nada.
-        if (requiredTypes.isEmpty()) {
-            return;
+        if (currentStatus == EmployeeStatus.PENDING_DOCUMENTS
+                && statusByEligibility == EmployeeStatus.HOMOLOGATED) {
+            String reason = "Homologação automatica: documentos obrigatórios validados em " + today;
+            changeStatus(employee, EmployeeStatus.HOMOLOGATED, reason);
+            logger.info("Funcionário {} homologado automaticamente.", employee.getId());
+        } else if ((currentStatus == EmployeeStatus.HOMOLOGATED || currentStatus == EmployeeStatus.ACTIVE)
+                && statusByEligibility == EmployeeStatus.PENDING_DOCUMENTS) {
+            String reason = "Reavaliação automática: documentação obrigatória pendente em " + today;
+            changeStatus(employee, EmployeeStatus.PENDING_DOCUMENTS, reason);
+            logger.info("Funcionário {} retornou para PENDING_DOCUMENTS após reavaliação.", employee.getId());
+        }
+    }
+
+    private EmployeeStatus resolveStatusByEligibility(Long employeeId, List<Long> requiredTypeIds) {
+        if (employeeId == null || requiredTypeIds == null || requiredTypeIds.isEmpty()) {
+            return EmployeeStatus.PENDING_DOCUMENTS;
+        }
+        Set<Long> validTypeIds = documentRepository.findValidDocumentTypeIdsByEmployeeId(employeeId);
+        boolean eligible = validTypeIds != null && validTypeIds.containsAll(requiredTypeIds);
+        return eligible ? EmployeeStatus.HOMOLOGATED : EmployeeStatus.PENDING_DOCUMENTS;
+    }
+
+    private PartnerEmployee changeStatus(PartnerEmployee employee, EmployeeStatus newStatus, String observation) {
+        EmployeeStatus oldStatus = employee.getStatus();
+        if (oldStatus == newStatus) {
+            return employee;
         }
 
-        // Busca todos os documentos do funcionario
-        List<Document> docs = employee.getDocuments();
+        PartnerEmployeeHistory history = new PartnerEmployeeHistory();
+        history.setOldStatus(oldStatus);
+        history.setNewStatus(newStatus);
+        history.setChangeDate(LocalDateTime.now());
+        history.setObservation(observation);
+        history.setPartnerEmployee(employee);
 
-        // Verifica se existe um documento VALID para cada tipo obrigatorio
-        boolean isEligible = requiredTypes.stream().allMatch(typeId ->
-                docs.stream().anyMatch(d ->
-                        d.getDocumentType().getId().equals(typeId) &&
-                                d.getStatus() == DocumentStatus.VALID)
-        );
-
-        if (isEligible) {
-
-            java.time.format.DateTimeFormatter formatter = java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy");
-            String agora = java.time.LocalDateTime.now().format(formatter);
-            String mensagen = "Homologação automatica: Documentos validados em " + agora;
-
-            // Registra no historico do parceiro a mudança automatica
-            PartnerEmployeeHistory history = new PartnerEmployeeHistory();
-            history.setOldStatus(employee.getStatus());
-            history.setNewStatus(EmployeeStatus.HOMOLOGATED);
-            history.setChangeDate(LocalDateTime.now());
-            history.setObservation(mensagen);
-            history.setPartnerEmployee(employee);
-
-            if (employee.getPartnerEmployeeHistories() == null) {
-                employee.setPartnerEmployeeHistories(new ArrayList<>());
-            }
-            employee.getPartnerEmployeeHistories().add(history);
-
-            // Muda o status para homologado e preenche o campo "observation"
-            employee.setStatus(EmployeeStatus.HOMOLOGATED);
-            employee.setObservation(mensagen);
-
-            partnerEmployeeRepository.save(employee);
-            logger.info("Funcionário {} homologado automaticamente.", employeeId);
+        if (employee.getPartnerEmployeeHistories() == null) {
+            employee.setPartnerEmployeeHistories(new ArrayList<>());
         }
+        employee.getPartnerEmployeeHistories().add(history);
+
+        employee.setStatus(newStatus);
+        employee.setObservation(observation);
+
+        return partnerEmployeeRepository.save(employee);
     }
 
     public PartnerEmployeeResponseDTO convertToResponseDTO(PartnerEmployee partnerEmployee) {
@@ -151,36 +179,51 @@ public class PartnerEmployeeService {
 
     @Transactional
     public PartnerEmployeeResponseDTO updateStatus(Long id, EmployeeApprovalRequestDTO dto) {
-        PartnerEmployee employee = partnerEmployeeRepository.findById(id)
-                .orElseThrow(() -> new ResourceNotFoundException("Funcionário não encontrado com o ID: " + id));
+        PartnerEmployee employee = lockForStatusDecision(id);
 
-        // Regra de negocio
-        if (dto.getStatus() == EmployeeStatus.ACTIVE && employee.getStatus() != EmployeeStatus.HOMOLOGATED) {
-            throw new BlockedActionException("Não é possível ativar um funcionário que não foi homologado.");
+        EmployeeStatus targetStatus = dto != null ? dto.getStatus() : null;
+        if (targetStatus == null) {
+            throw new BlockedActionException("O status do funcionário deve ser informado.");
         }
 
-        // Cria o registro do historico
-        PartnerEmployeeHistory history = new PartnerEmployeeHistory();
-        history.setOldStatus(employee.getStatus()); // Como era o status
-        history.setNewStatus(dto.getStatus()); // Como vai ser o status
-        history.setChangeDate(LocalDateTime.now());
-        history.setObservation(dto.getObservation());
-        history.setPartnerEmployee(employee);
-
-        // Adiciona o historico na lista do funcionario
-        if (employee.getPartnerEmployeeHistories() == null) {
-            employee.setPartnerEmployeeHistories(new ArrayList<>());
+        if (targetStatus == employee.getStatus()) {
+            throw new BlockedActionException("O funcionário já está com o status " + employee.getStatus() + ".");
         }
-        employee.getPartnerEmployeeHistories().add(history);
 
-        // Atualiza o status atual do funcionario
-        employee.setStatus(dto.getStatus());
+        if (targetStatus == EmployeeStatus.HOMOLOGATED || targetStatus == EmployeeStatus.PENDING_DOCUMENTS) {
+            throw new BlockedActionException(
+                    "Não é permitido alterar manualmente o status do funcionário para " + targetStatus + ".");
+        }
 
-        employee.setObservation(dto.getObservation());
+        if (targetStatus == EmployeeStatus.ACTIVE) {
+            if (employee.getStatus() != EmployeeStatus.HOMOLOGATED) {
+                throw new BlockedActionException("Não é possível ativar um funcionário que não foi homologado.");
+            }
+            List<Long> requiredTypeIds = documentTypeRepository.findRequiredIds();
+            if (resolveStatusByEligibility(employee.getId(), requiredTypeIds) != EmployeeStatus.HOMOLOGATED) {
+                throw new BlockedActionException(
+                        "Não é possível ativar o funcionário: documentação obrigatória pendente ou inválida.");
+            }
+        }
 
-        PartnerEmployee savedEmployee = partnerEmployeeRepository.save(employee);
+        PartnerEmployee savedEmployee = changeStatus(employee, targetStatus, dto.getObservation());
         return convertToResponseDTO(savedEmployee);
+    }
 
+    @Transactional
+    public PartnerEmployeeResponseDTO reactivate(Long id, EmployeeReactivationRequestDTO dto) {
+        PartnerEmployee employee = lockForStatusDecision(id);
+
+        if (employee.getStatus() != EmployeeStatus.INACTIVE) {
+            throw new BlockedActionException("Apenas funcionários com status INACTIVE podem ser reativados.");
+        }
+
+        List<Long> requiredTypeIds = documentTypeRepository.findRequiredIds();
+        EmployeeStatus targetStatus = resolveStatusByEligibility(employee.getId(), requiredTypeIds);
+        String observation = dto != null ? dto.getObservation() : null;
+
+        PartnerEmployee savedEmployee = changeStatus(employee, targetStatus, observation);
+        return convertToResponseDTO(savedEmployee);
     }
 
     @Transactional
@@ -202,10 +245,8 @@ public class PartnerEmployeeService {
         return convertToResponseDTO(savedEmployee);
     }
 
-
-
     // A conversão para DTO acontece dentro da transação, pois acessa coleções carregadas sob demanda
-    @org.springframework.transaction.annotation.Transactional(readOnly = true)
+    @Transactional(readOnly = true)
     public PageResponseDTO<PartnerEmployeeResponseDTO> list(EmployeeStatus status, Pageable pageable) {
         Pageable validated = PageRequests.validate(pageable, SORTABLE_FIELDS);
         Page<PartnerEmployee> employees = status != null
@@ -215,14 +256,14 @@ public class PartnerEmployeeService {
         return PageResponseDTO.from(employees.map(this::convertToResponseDTO));
     }
 
-    @org.springframework.transaction.annotation.Transactional(readOnly = true)
+    @Transactional(readOnly = true)
     public PartnerEmployeeResponseDTO findById(Long id) {
         PartnerEmployee employee = partnerEmployeeRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Funcionário não encontrado com o ID: " + id));
         return convertToResponseDTO(employee);
     }
 
-    @org.springframework.transaction.annotation.Transactional(readOnly = true)
+    @Transactional(readOnly = true)
     public List<PartnerEmployeeResponseDTO> getPendingEmployees() {
         List<PartnerEmployee> pendingEmployees = partnerEmployeeRepository.findEmployeesWithPendingDocuments();
 

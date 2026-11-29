@@ -8,6 +8,7 @@ import com.gestao.homologacao.entities.PartnerEmployee;
 import com.gestao.homologacao.enums.DocumentStatus;
 import com.gestao.homologacao.enums.EmployeeStatus;
 import com.gestao.homologacao.exceptions.BlockedActionException;
+import com.gestao.homologacao.exceptions.FileStorageException;
 import com.gestao.homologacao.repositories.DocumentHistoryRepository;
 import com.gestao.homologacao.repositories.DocumentRepository;
 import com.gestao.homologacao.repositories.DocumentTypeRepository;
@@ -19,6 +20,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -28,9 +30,12 @@ import java.time.LocalDateTime;
 import java.util.Optional;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -72,10 +77,10 @@ class DocumentServiceTest {
     }
 
     @Test
-    void devePermitirTransicaoDeUnderReviewParaValid() {
+    void devePermitirTransicaoDeUnderReviewParaValidBloqueandoAntesDeCarregarDocumento() {
         Document doc = criarDocumento(DocumentStatus.UNDER_REVIEW, EmployeeStatus.PENDING_DOCUMENTS);
-        when(documentRepository.findById(1L)).thenReturn(Optional.of(doc));
-        when(documentRepository.save(any(Document.class))).thenAnswer(inv -> inv.getArgument(0));
+        configurarBuscaComBloqueio(doc);
+        when(documentRepository.saveAndFlush(any(Document.class))).thenAnswer(inv -> inv.getArgument(0));
 
         DocumentResponseDTO resposta = documentService.updateStatus(1L, DocumentStatus.VALID, "Documento conferido");
 
@@ -84,20 +89,24 @@ class DocumentServiceTest {
         assertEquals(DocumentStatus.VALID, doc.getStatus());
         assertEquals("Documento conferido", doc.getObservation());
 
+        InOrder ordem = inOrder(documentRepository, partnerEmployeeService);
+        ordem.verify(documentRepository).findEmployeeProjectionById(1L);
+        ordem.verify(partnerEmployeeService).lockForStatusDecision(10L);
+        ordem.verify(documentRepository).findByIdForUpdate(1L);
+        ordem.verify(partnerEmployeeService).checkHomologation(10L);
+
         ArgumentCaptor<DocumentHistory> captor = ArgumentCaptor.forClass(DocumentHistory.class);
         verify(documentHistoryRepository).save(captor.capture());
         assertEquals(DocumentStatus.VALID, captor.getValue().getStatusAtTime());
         assertEquals("Documento conferido", captor.getValue().getObservation());
         assertEquals(doc, captor.getValue().getDocument());
-
-        verify(partnerEmployeeService).checkHomologation(10L);
     }
 
     @Test
     void devePermitirTransicaoDeUnderReviewParaRejected() {
         Document doc = criarDocumento(DocumentStatus.UNDER_REVIEW, EmployeeStatus.PENDING_DOCUMENTS);
-        when(documentRepository.findById(1L)).thenReturn(Optional.of(doc));
-        when(documentRepository.save(any(Document.class))).thenAnswer(inv -> inv.getArgument(0));
+        configurarBuscaComBloqueio(doc);
+        when(documentRepository.saveAndFlush(any(Document.class))).thenAnswer(inv -> inv.getArgument(0));
 
         DocumentResponseDTO resposta = documentService.updateStatus(1L, DocumentStatus.REJECTED, "Arquivo ilegível");
 
@@ -116,8 +125,8 @@ class DocumentServiceTest {
     void devePermitirTransicaoDeValidParaRejected() {
         Document doc = criarDocumento(DocumentStatus.VALID, EmployeeStatus.PENDING_DOCUMENTS);
         doc.setObservation("Aprovado anteriormente");
-        when(documentRepository.findById(1L)).thenReturn(Optional.of(doc));
-        when(documentRepository.save(any(Document.class))).thenAnswer(inv -> inv.getArgument(0));
+        configurarBuscaComBloqueio(doc);
+        when(documentRepository.saveAndFlush(any(Document.class))).thenAnswer(inv -> inv.getArgument(0));
 
         DocumentResponseDTO resposta = documentService.updateStatus(1L, DocumentStatus.REJECTED, "Inconsistência encontrada");
 
@@ -137,7 +146,7 @@ class DocumentServiceTest {
     void naoDevePermitirTransicaoProibidaNemGravarHistorico(DocumentStatus statusAtual, DocumentStatus novoStatus) {
         Document doc = criarDocumento(statusAtual, EmployeeStatus.PENDING_DOCUMENTS);
         doc.setObservation("Observação original");
-        when(documentRepository.findById(1L)).thenReturn(Optional.of(doc));
+        configurarBuscaComBloqueio(doc);
 
         assertThrows(BlockedActionException.class,
                 () -> documentService.updateStatus(1L, novoStatus, "Nova observação"));
@@ -145,8 +154,9 @@ class DocumentServiceTest {
         assertEquals(statusAtual, doc.getStatus());
         assertEquals("Observação original", doc.getObservation());
         verify(documentRepository, never()).save(any());
+        verify(documentRepository, never()).saveAndFlush(any());
         verifyNoInteractions(documentHistoryRepository);
-        verifyNoInteractions(partnerEmployeeService);
+        verify(partnerEmployeeService, never()).checkHomologation(any());
     }
 
     static Stream<Arguments> transicoesProibidas() {
@@ -170,9 +180,9 @@ class DocumentServiceTest {
     }
 
     @Test
-    void deveExcluirDocumentoEmRevisaoSemHistoricoEApenasApagarArquivoAposCommit() {
+    void deveExcluirDocumentoEmRevisaoSemHistoricoReavaliarEApenasApagarArquivoAposCommit() {
         Document doc = criarDocumento(DocumentStatus.UNDER_REVIEW, EmployeeStatus.PENDING_DOCUMENTS);
-        when(documentRepository.findById(1L)).thenReturn(Optional.of(doc));
+        configurarBuscaComBloqueio(doc);
         when(documentHistoryRepository.existsByDocumentId(1L)).thenReturn(false);
 
         TransactionSynchronizationManager.initSynchronization();
@@ -180,6 +190,8 @@ class DocumentServiceTest {
             documentService.deleteDocument(1L);
 
             verify(documentRepository).delete(doc);
+            verify(documentRepository).flush();
+            verify(partnerEmployeeService).checkHomologation(10L);
             // Antes do commit, o arquivo físico não deve ser removido
             verify(fileStorageService, never()).delete(any());
 
@@ -196,7 +208,7 @@ class DocumentServiceTest {
     @Test
     void naoDeveApagarArquivoQuandoTransacaoNaoFazCommit() {
         Document doc = criarDocumento(DocumentStatus.UNDER_REVIEW, EmployeeStatus.PENDING_DOCUMENTS);
-        when(documentRepository.findById(1L)).thenReturn(Optional.of(doc));
+        configurarBuscaComBloqueio(doc);
         when(documentHistoryRepository.existsByDocumentId(1L)).thenReturn(false);
 
         TransactionSynchronizationManager.initSynchronization();
@@ -214,9 +226,71 @@ class DocumentServiceTest {
     }
 
     @Test
+    void deveFalharSemApagarArquivoQuandoExclusaoOcorreSemSincronizacaoDeTransacao() {
+        Document doc = criarDocumento(DocumentStatus.UNDER_REVIEW, EmployeeStatus.PENDING_DOCUMENTS);
+        configurarBuscaComBloqueio(doc);
+        when(documentHistoryRepository.existsByDocumentId(1L)).thenReturn(false);
+
+        assertThrows(IllegalStateException.class, () -> documentService.deleteDocument(1L));
+
+        verify(fileStorageService, never()).delete(any());
+        verify(partnerEmployeeService, never()).checkHomologation(any());
+    }
+
+    @Test
+    void naoDevePropagarExcecaoQuandoFalhaAoRemoverArquivoFisicoAposCommit() {
+        Document doc = criarDocumento(DocumentStatus.UNDER_REVIEW, EmployeeStatus.PENDING_DOCUMENTS);
+        configurarBuscaComBloqueio(doc);
+        when(documentHistoryRepository.existsByDocumentId(1L)).thenReturn(false);
+        doThrow(new FileStorageException("Falha simulada ao remover arquivo"))
+                .when(fileStorageService).delete("uuid-aso.pdf");
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            documentService.deleteDocument(1L);
+
+            for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
+                assertDoesNotThrow(sync::afterCommit);
+            }
+
+            verify(fileStorageService).delete("uuid-aso.pdf");
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    @Test
+    void naoDeveLancarNullPointerQuandoDocumentoAntigoNaoPossuiFuncionario() {
+        Document doc = criarDocumento(DocumentStatus.UNDER_REVIEW, EmployeeStatus.PENDING_DOCUMENTS);
+        doc.setEmployee(null);
+        doc.setDocumentType(null);
+        configurarBuscaComBloqueio(doc);
+        when(documentRepository.saveAndFlush(any(Document.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        DocumentResponseDTO resposta = documentService.updateStatus(1L, DocumentStatus.VALID, null);
+        assertEquals("VALID", resposta.getStatus());
+        verify(partnerEmployeeService).lockTypesForStatusDecision();
+        verify(partnerEmployeeService, never()).checkHomologation(any());
+
+        Document docParaExcluir = criarDocumento(DocumentStatus.UNDER_REVIEW, EmployeeStatus.PENDING_DOCUMENTS);
+        docParaExcluir.setEmployee(null);
+        docParaExcluir.setDocumentType(null);
+        configurarBuscaComBloqueio(docParaExcluir);
+        when(documentHistoryRepository.existsByDocumentId(1L)).thenReturn(false);
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            assertDoesNotThrow(() -> documentService.deleteDocument(1L));
+            verify(partnerEmployeeService, never()).checkHomologation(any());
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    @Test
     void naoDeveExcluirDocumentoDeFuncionarioHomologado() {
         Document doc = criarDocumento(DocumentStatus.UNDER_REVIEW, EmployeeStatus.HOMOLOGATED);
-        when(documentRepository.findById(1L)).thenReturn(Optional.of(doc));
+        configurarBuscaComBloqueio(doc);
 
         assertThrows(BlockedActionException.class, () -> documentService.deleteDocument(1L));
 
@@ -228,7 +302,7 @@ class DocumentServiceTest {
     @MethodSource("statusBloqueadosParaExclusao")
     void naoDeveExcluirDocumentoForaDeUnderReview(DocumentStatus status) {
         Document doc = criarDocumento(status, EmployeeStatus.PENDING_DOCUMENTS);
-        when(documentRepository.findById(1L)).thenReturn(Optional.of(doc));
+        configurarBuscaComBloqueio(doc);
 
         assertThrows(BlockedActionException.class, () -> documentService.deleteDocument(1L));
 
@@ -248,7 +322,7 @@ class DocumentServiceTest {
     @Test
     void naoDeveExcluirDocumentoEmRevisaoQuandoJaPossuiHistorico() {
         Document doc = criarDocumento(DocumentStatus.UNDER_REVIEW, EmployeeStatus.PENDING_DOCUMENTS);
-        when(documentRepository.findById(1L)).thenReturn(Optional.of(doc));
+        configurarBuscaComBloqueio(doc);
         when(documentHistoryRepository.existsByDocumentId(1L)).thenReturn(true);
 
         assertThrows(BlockedActionException.class, () -> documentService.deleteDocument(1L));
@@ -270,6 +344,24 @@ class DocumentServiceTest {
         assertEquals("ASO", dto.getTypeName());
         assertEquals("Falta assinatura do médico", dto.getObservation());
         assertEquals(doc.getUploadDate(), dto.getUploadDate());
+    }
+
+    private void configurarBuscaComBloqueio(Document doc) {
+        Long docId = doc.getId();
+        Long employeeId = doc.getEmployee() != null ? doc.getEmployee().getId() : null;
+        DocumentRepository.DocumentEmployeeProjection projecao = new DocumentRepository.DocumentEmployeeProjection() {
+            @Override
+            public Long getId() {
+                return docId;
+            }
+
+            @Override
+            public Long getEmployeeId() {
+                return employeeId;
+            }
+        };
+        when(documentRepository.findEmployeeProjectionById(docId)).thenReturn(Optional.of(projecao));
+        when(documentRepository.findByIdForUpdate(docId)).thenReturn(Optional.of(doc));
     }
 
     private Document criarDocumento(DocumentStatus docStatus, EmployeeStatus employeeStatus) {
