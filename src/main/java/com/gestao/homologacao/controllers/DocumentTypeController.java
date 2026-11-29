@@ -1,54 +1,48 @@
 package com.gestao.homologacao.controllers;
 
-import com.gestao.homologacao.entities.DocumentType;
-import com.gestao.homologacao.exceptions.ResourceNotFoundException;
-import com.gestao.homologacao.repositories.DocumentTypeRepository;
-import org.springframework.beans.factory.annotation.Autowired;
+import com.gestao.homologacao.dto.DocumentTypeRequestDTO;
+import com.gestao.homologacao.dto.DocumentTypeResponseDTO;
+import com.gestao.homologacao.services.DocumentTypeService;
+import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
-import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/document-types")
 public class DocumentTypeController {
 
-    @Autowired
-    private DocumentTypeRepository repository;
+    private final DocumentTypeService service;
+
+    public DocumentTypeController(DocumentTypeService service) {
+        this.service = service;
+    }
 
     @PostMapping
-    public ResponseEntity<DocumentType> create(@RequestBody DocumentType documentType){
-        DocumentType saved = repository.save(documentType);
+    public ResponseEntity<DocumentTypeResponseDTO> create(@RequestBody @Valid DocumentTypeRequestDTO dto) {
+        DocumentTypeResponseDTO saved = service.create(dto);
         return ResponseEntity.ok(saved);
     }
 
     @GetMapping
-    public ResponseEntity<List<DocumentType>> listAll(){
-        return ResponseEntity.ok(repository.findAll());
+    public ResponseEntity<List<DocumentTypeResponseDTO>> listAll() {
+        return ResponseEntity.ok(service.listAll());
     }
 
     @GetMapping("/{id}")
-    public ResponseEntity<DocumentType> findById(@PathVariable Long id) {
-        DocumentType type = repository.findById(id)
-                .orElseThrow(() -> new ResourceNotFoundException("Tipo de documento não encontrado com o ID: " + id));
-        return ResponseEntity.ok(type);
+    public ResponseEntity<DocumentTypeResponseDTO> findById(@PathVariable Long id) {
+        return ResponseEntity.ok(service.findById(id));
     }
 
     @GetMapping("/required")
-    public ResponseEntity<List<DocumentType>> getRequiredTypes() {
-        List<DocumentType> requiredTypes = repository.findAll().stream()
-                .filter(DocumentType::getRequired)
-                .collect(Collectors.toList());
-        return ResponseEntity.ok(requiredTypes);
+    public ResponseEntity<List<DocumentTypeResponseDTO>> getRequiredTypes() {
+        return ResponseEntity.ok(service.getRequiredTypes());
     }
 
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> delete(@PathVariable Long id) {
-        if (!repository.existsById(id)) {
-            throw new ResourceNotFoundException("Tipo de documento não encontrado com o ID: " + id);
-        }
-        repository.deleteById(id);
+        service.delete(id);
         return ResponseEntity.noContent().build();
     }
 }

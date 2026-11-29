@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.mock.web.MockMultipartFile;
 
@@ -176,16 +177,22 @@ class DocumentControllerTest extends ApiIntegrationTest {
     }
 
     @Test
-    void deveResponder409AoExcluirTipoDeDocumentoEmUsoSemExporDetalhesDoBanco() throws Exception {
+    void deveResponder403AoExcluirTipoDeDocumentoEmUso() throws Exception {
         Document document = documentoEmRevisao();
 
-        String resposta = esperarErro(
-                mockMvc.perform(delete("/document-types/" + document.getDocumentType().getId())), 409)
-                .andReturn().getResponse().getContentAsString().toLowerCase();
+        esperarErro(
+                mockMvc.perform(delete("/document-types/" + document.getDocumentType().getId())), 403)
+                .andExpect(jsonPath("$.message").value("Não é possível excluir um tipo de documento que possui documentos vinculados."));
 
-        for (String termo : List.of("sql", "constraint", "document_types", "foreign")) {
-            Assertions.assertFalse(resposta.contains(termo), "A resposta expõe: " + termo);
-        }
+        Assertions.assertEquals(1, contar("document_types"));
+    }
+
+    @Test
+    void oBancoDeveBarrarExclusaoDeTipoComDocumentoSeEscaparDaVerificacaoDoServico() {
+        Document document = documentoEmRevisao();
+
+        Assertions.assertThrows(DataIntegrityViolationException.class,
+                () -> documentTypeRepository.deleteById(document.getDocumentType().getId()));
         Assertions.assertEquals(1, contar("document_types"));
     }
 

@@ -219,6 +219,7 @@ Toda mudança entra em uma nova migração em `src/main/resources/db/migration` 
 
 - Só é possível **ativar** um funcionário que já esteja `HOMOLOGATED`.
 - Não é possível **excluir documentos** de um funcionário já homologado.
+- Não é possível **excluir tipos de documento** que possuam documentos vinculados.
 - A revisão aceita somente `VALID` ou `REJECTED`; em `REJECTED` a observação é obrigatória.
 - Não há dois parceiros com o mesmo CNPJ nem dois funcionários com o mesmo CPF.
 - Toda mudança de status (documento ou funcionário) gera um registro de histórico.
@@ -244,11 +245,11 @@ Toda mudança entra em uma nova migração em `src/main/resources/db/migration` 
 ### Tipos de documento — `/document-types`
 | Método | Rota | Descrição |
 |---|---|---|
-| POST | `/document-types` | Cria tipo de documento |
+| POST | `/document-types` | Cria tipo de documento (`{ "name", "required" }`); `id` enviado é ignorado |
 | GET | `/document-types` | Lista tipos |
 | GET | `/document-types/{id}` | Busca tipo por ID |
 | GET | `/document-types/required` | Lista apenas os obrigatórios |
-| DELETE | `/document-types/{id}` | Remove tipo |
+| DELETE | `/document-types/{id}` | Remove tipo (bloqueado se houver documentos vinculados) |
 
 ### Documentos — `/documents`
 | Método | Rota | Descrição |
@@ -264,6 +265,7 @@ Toda mudança entra em uma nova migração em `src/main/resources/db/migration` 
 | Campo | Regra |
 |---|---|
 | `companyName`, `name`, `position` | Obrigatórios, até 255 caracteres |
+| `required` (tipo de documento) | Obrigatório (booleano) |
 | `cpf` | Obrigatório: 11 números, **sem máscara**, dígitos verificadores corretos, sem sequência repetida |
 | `cnpj` | Obrigatório: 14 caracteres **sem máscara**, numérico ou alfanumérico (letras maiúsculas nas 12 primeiras posições, 2 dígitos numéricos no fim), dígitos verificadores corretos, sem sequência repetida |
 | `status` da revisão | Obrigatório: `VALID` ou `REJECTED` |

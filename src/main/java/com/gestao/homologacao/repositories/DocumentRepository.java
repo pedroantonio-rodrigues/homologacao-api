@@ -11,4 +11,6 @@ public interface DocumentRepository extends JpaRepository<Document, Long>{
 
     List<Document> findByEmployeeId(Long employeeId);
 
+    boolean existsByDocumentTypeId(Long documentTypeId);
+
 }
