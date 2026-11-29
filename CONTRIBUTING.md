@@ -42,7 +42,8 @@ Projeto didático, sem empresa ou pessoas reais, desenvolvido com as melhores pr
 
 - Título igual ao do commit. A descrição traz: o que muda, decisões, como foi verificado, pendências e `Closes #N`.
 - `Closes #N` só fecha a issue automaticamente no merge para a branch padrão (`main`). No merge para `develop`, fechar a issue e mover o card.
-- Merge somente com **CI verde** (depois que o CI existir) e **aprovação do dono do projeto**.
+- Antes do merge, o agente **`revisor-codigo`** (`.claude/agents/revisor-codigo.md`) revisa o pull request. O veredito é registrado em um comentário no PR.
+- Merge somente com o revisor aprovando, **CI verde** (depois que o CI existir) e **aprovação do dono do projeto**.
 - Depois do merge, conferir que o código chegou à branch de destino.
 
 ## 5. CI/CD (GitHub Actions)
