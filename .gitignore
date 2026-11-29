@@ -34,3 +34,6 @@ build/
 
 ### Arquivos enviados pela aplicacao ###
 uploads/
+
+### Variaveis de ambiente locais (segredos) ###
+.env

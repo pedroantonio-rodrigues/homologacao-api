@@ -3,26 +3,26 @@
 API REST (`com.gestao.homologacao`) para homologar funcionários de empresas terceirizadas.
 **Objetivo de negócio:** impedir que um trabalhador execute serviços sem a documentação obrigatória em dia (NR-10, NR-35, ASO). Avalie toda mudança por essa ótica: em caso de dúvida, o sistema não deve liberar.
 
-Retrato feito na Fase 0 (2026-11-29). Descreve o código como ele **é**. Projeto didático (sem empresa ou pessoas reais), desenvolvido com as melhores práticas de mercado.
+Retrato feito na Fase 0 e atualizado na Fase 1 (2026-11-29). Descreve o código como ele **é**. Projeto didático (sem empresa ou pessoas reais), desenvolvido com as melhores práticas de mercado.
 
 ## Stack
 
-Java 17, Spring Boot 3.3.0 (Web, Data JPA, Validation, Security), PostgreSQL, H2 (testes), Flyway 10.10.0 (dependência presente, sem nenhuma migração), springdoc 2.6.0, Lombok, Maven Wrapper (Maven 3.9.12).
+Java 21, Spring Boot 3.3.0 (Web, Data JPA, Validation, Security), PostgreSQL 18, Flyway 11.20.3, Testcontainers 1.21.4, springdoc 2.6.0, Lombok, Maven Wrapper (Maven 3.9.12). As versões de Flyway e Testcontainers sobrescrevem as do Spring Boot (propriedades no `pom.xml`).
 
 ## Comandos
 
 | Ação | Git Bash | PowerShell |
 |---|---|---|
-| Build | `./mvnw clean package` | `.\mvnw.cmd clean package` |
+| Build e testes (igual ao CI) | `./mvnw -B -ntp clean verify` | `.\mvnw.cmd -B -ntp clean verify` |
 | Testes | `./mvnw test` | `.\mvnw.cmd test` |
 | Um teste | `./mvnw test -Dtest=PartnerEmployeeServiceTest` | `.\mvnw.cmd test "-Dtest=PartnerEmployeeServiceTest"` |
 | Executar | `./mvnw spring-boot:run` | `.\mvnw.cmd spring-boot:run` |
 
-- Executar exige PostgreSQL em `localhost:5432`, banco `homologacao_db` (credenciais em `src/main/resources/application.properties`). API em `:8080`, Swagger em `/swagger`.
-- Estado dos testes na Fase 0: 3 executados, 2 passam, `HomologacaoApplicationTests.contextLoads` falha sem PostgreSQL (não usa `@ActiveProfiles("test")`). Por isso `package` também falha nessa condição.
-- Atenção: com o PostgreSQL ligado, esse teste conecta no banco de desenvolvimento e roda Flyway e `ddl-auto=update` nele.
-- A configuração de teste válida é `src/test/resources/application-test.properties` (H2, `create-drop`, Flyway desligado). O arquivo homônimo em `src/main/resources` é só um comentário residual.
-- `mvnw` está no git sem bit de execução (modo 100644).
+- `JAVA_HOME` precisa apontar para um JDK 21. Se o padrão da máquina for outro, definir apenas no terminal, sem alterar a configuração global.
+- Executar exige PostgreSQL 18 e `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`: variáveis de ambiente ou `.env` na raiz (modelo em `.env.example`; carregado por `spring.config.import`). API em `:8080`, Swagger em `/swagger`.
+- Banco criado antes do Flyway exige um passo único (README, "Banco criado antes do Flyway"). No restante do tempo, `FLYWAY_BASELINE_ON_MIGRATE` fica desligado.
+- Testes exigem o Docker em execução. Todo `@SpringBootTest` deve ter `@Import(TestcontainersConfiguration.class)`; `src/test/resources/config/application.properties` aponta para um host inválido, para que um teste sem o container falhe; variáveis `SPRING_DATASOURCE_*` no ambiente sobrepõem essa proteção (pendência).
+- CI: `.github/workflows/ci.yml`, job `build-and-test` (não adicionar `name:` ao job: o id é o check a exigir na proteção de branch).
 
 ## Arquitetura
 
@@ -68,7 +68,7 @@ Demais rotas: `GET /partners`; `GET /employees?status=`, `/employees/{id}`, `/em
 - Camadas: controller, service, repository. **Exceções:** `PartnerController` e `DocumentTypeController` usam o repository direto (não há service); `PartnerEmployeeController` consulta repositories em `list` e `findById`.
 - DTOs com sufixo `RequestDTO`/`ResponseDTO`, classes Lombok `@Getter @Setter`; conversão manual por métodos `convertToResponseDTO` (o mapeamento de documento está duplicado nos dois services). **Exceção:** parceiros e tipos de documento expõem entidades.
 - Entidades: `@Getter @Setter`, id `IDENTITY`, enums como `STRING`.
-- Injeção de dependência misturada: construtor em `DocumentService` e `DocumentController`; `@Autowired` em campo no restante. Em código novo, preferir construtor.
+- Injeção de dependência misturada: construtor em `DocumentService`, `DocumentController` e `FileStorageService`; `@Autowired` em campo em `PartnerEmployeeService`, `PartnerController`, `PartnerEmployeeController` e `DocumentTypeController`. Em código novo, preferir construtor.
 - Transações: `jakarta.transaction.Transactional` nos métodos de escrita dos services; leituras dependem de `open-in-view` (ligado por padrão).
 - Erros: regra de negócio violada lança `BlockedActionException` (403); inexistente, `ResourceNotFoundException` (404). O `GlobalExceptionHandler` responde `ApiError` para validação, essas duas e `RuntimeException`. Esse último transforma em **500** (com a mensagem interna) inclusive `FileNotFoundException`, JSON inválido, enum inválido, CPF duplicado e upload grande demais. Erros do Spring que não são `RuntimeException` (rota inexistente, parâmetro ausente) saem no formato padrão do Boot.
 - Validação: `@Valid` apenas nos dois corpos de `/employees`.
@@ -84,13 +84,24 @@ Demais rotas: `GET /partners`; `GET /employees?status=`, `/employees/{id}`, `/em
 | Toda mudança de status gera histórico | Cumprida nas mudanças por PATCH e na homologação automática; criação/upload não gera registro inicial e excluir documento apaga o histórico |
 | Arquivo com nome UUID, nome original no download, proteção contra path traversal | Cumprida em linhas gerais; nome original com caracteres fora de Latin-1 faz o header `Content-Disposition` ser descartado |
 
-Não trate as lacunas acima como comportamento desejado. A correção de cada uma depende de decisão de negócio.
+Não trate as lacunas acima como comportamento desejado. Há **regras aprovadas** para a correção na issue #4 (Fase 3: homologação só automática; rejeição ou exclusão de documento obrigatório devolve a `PENDING_DOCUMENTS`; reativação de `INACTIVE`; exclusão só antes da revisão; `POST` com `id` existente; concorrência; `required` nulo) e na issue #6 (Fase 5: expiração e preenchimento de `expirationDate`). Siga o texto das issues; o que elas não cobrem depende de decisão de negócio.
+
+## Riscos conhecidos (ainda não corrigidos)
+
+| Risco | Onde |
+|---|---|
+| `POST` com `id` existente sobrescreve parceiro ou tipo de documento | `PartnerController.create`, `DocumentTypeController.create` (entidade como corpo + `save`) |
+| `required` nulo causa `NullPointerException` (500) em `/document-types/required` e na verificação de homologação | `DocumentTypeController.getRequiredTypes`, `PartnerEmployeeService.checkHomologation` |
+| Nenhum caminho preenche `expirationDate` | `DocumentService.uploadDocument` e `updateStatus` |
+| XSS armazenado: upload sem validação de tipo e download `inline` com o tipo detectado do arquivo | `DocumentController.downloadFile`, `FileStorageService` |
+| CORS (`http://localhost:5173`) só em dois controllers; parceiros e tipos de documento ficam sem | `PartnerEmployeeController` e `DocumentController` têm `@CrossOrigin` |
+| `position` do funcionário nunca é preenchido | `PartnerEmployeeRequestDTO`, `PartnerEmployeeService.createEmployee` |
 
 ## Regras de trabalho
 
 - **Toda mudança de status (documento ou funcionário) gera histórico.** Vale para qualquer caminho novo ou alterado.
-- **A partir da Fase 1, toda mudança de schema é migração Flyway** em `src/main/resources/db/migration`. Hoje o schema vem de `ddl-auto=update` e a pasta está vazia.
-- **Fluxo de trabalho:** seguir o padrão do time em [CONTRIBUTING.md](CONTRIBUTING.md) (GitHub Project, branches `DEV-N` a partir de `develop`, commits completos com mensagem curta em português e sem assinatura, pull request; **sem merge sem aprovação**).
+- **Toda mudança de schema é uma nova migração Flyway** em `src/main/resources/db/migration` (`V2__descricao.sql` em diante). Nunca editar migração já aplicada, inclusive a `V1__baseline.sql`. O Hibernate usa `ddl-auto=validate`.
+- **Fluxo de trabalho:** seguir o padrão do time em [CONTRIBUTING.md](CONTRIBUTING.md) (GitHub Project, branches `DEV-N` a partir de `develop`, commits completos com mensagem curta em português e sem assinatura, pull request; merge em `develop` somente com revisor aprovando e CI verde, e as exceções que exigem o dono do projeto estão no padrão).
 - Preservar alterações não commitadas do usuário; adicionar arquivos ao commit pelo nome.
 - **Não inventar nomes de classes ou métodos:** conferir no código antes de citar ou chamar.
 - **Ambiguidade de negócio deve ser perguntada**, não presumida.

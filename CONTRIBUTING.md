@@ -14,7 +14,7 @@ Projeto didático, sem empresa ou pessoas reais, desenvolvido com as melhores pr
 | Backlog | Ainda não priorizada, ou travada por uma decisão |
 | A fazer | Pronta para começar, com critérios de aceite |
 | Em andamento | Branch criada |
-| Em revisão | Pull request aberto, aguardando CI e aprovação |
+| Em revisão | Pull request aberto, aguardando revisor e CI |
 | Feito | Merge conferido na branch de destino |
 
 ## 2. Identificador e branches
@@ -42,15 +42,16 @@ Projeto didático, sem empresa ou pessoas reais, desenvolvido com as melhores pr
 
 - Título igual ao do commit. A descrição traz: o que muda, decisões, como foi verificado, pendências e `Closes #N`.
 - `Closes #N` só fecha a issue automaticamente no merge para a branch padrão (`main`). No merge para `develop`, fechar a issue e mover o card.
-- Antes do merge, o agente **`revisor-codigo`** (`.claude/agents/revisor-codigo.md`) revisa o pull request. O veredito é registrado em um comentário no PR.
-- Merge somente com o revisor aprovando, **CI verde** (depois que o CI existir) e **aprovação do dono do projeto**.
+- Antes do merge, o agente **`revisor-codigo`** (`.claude/agents/revisor-codigo.md`) revisa o pull request. Ele é acionado **assim que cada PR é aberto**, sem precisar pedir, em todos os repositórios do projeto, e de novo quando houver commits novos. O veredito é registrado em um comentário no PR.
+- Com o revisor aprovando o commit exato do PR e o **CI verde**, o merge em `develop` é feito automaticamente: a issue é fechada, o dono do projeto recebe o resumo e a próxima tarefa começa. Revisor reprovando ou CI vermelho: corrigir e revisar de novo.
+- Continuam exigindo o dono do projeto: decisão de negócio ambígua, desenho da Fase 4 (antes de implementar), mudança no banco dele, ação destrutiva e promoção de `develop` para `main`.
 - Depois do merge, conferir que o código chegou à branch de destino.
 
 ## 5. CI/CD (GitHub Actions)
 
 - CI (a partir da Fase 1): `./mvnw verify` em pull requests e em pushes para `develop` e `main`.
 - CD (Fase 8): imagem Docker publicada no GitHub Container Registry a cada versão na `main`.
-- Proteção de `main` e `develop`: pull request e CI verde obrigatórios.
+- Proteção de `main` e `develop` (pull request e check `build-and-test` verde obrigatórios): **ainda não está ativa**; será ativada após o merge da Fase 1.
 
 ## 6. Pronto para revisão
 

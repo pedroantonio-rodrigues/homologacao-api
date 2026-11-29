@@ -27,7 +27,11 @@
 		<url/>
 	</scm>
 	<properties>
-		<java.version>17</java.version>
+		<java.version>21</java.version>
+		<!-- Sobrescreve o Boot 3.3.0 (10.10.0): primeira linha com suporte oficial ao PostgreSQL 18 -->
+		<flyway.version>11.20.3</flyway.version>
+		<!-- 1.19.8 (Boot 3.3.0) usa uma versão da API do Docker recusada pelo Docker Engine 29 -->
+		<testcontainers.version>1.21.4</testcontainers.version>
 	</properties>
 	<dependencies>
 		<dependency>
@@ -78,10 +82,20 @@
 			<scope>test</scope>
 		</dependency>
 
-		<!-- Banco de dados em memória para testes -->
+		<!-- PostgreSQL descartável em container para os testes -->
 		<dependency>
-			<groupId>com.h2database</groupId>
-			<artifactId>h2</artifactId>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-testcontainers</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.testcontainers</groupId>
+			<artifactId>junit-jupiter</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.testcontainers</groupId>
+			<artifactId>postgresql</artifactId>
 			<scope>test</scope>
 		</dependency>
 	</dependencies>
@@ -93,7 +107,7 @@
 				<artifactId>maven-compiler-plugin</artifactId>
 				<version>3.11.0</version>
 				<configuration>
-					<release>17</release>
+					<release>${java.version}</release>
 				</configuration>
 			</plugin>
 			<plugin>
