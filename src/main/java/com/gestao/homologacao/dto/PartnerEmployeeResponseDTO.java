@@ -14,6 +14,7 @@ public class PartnerEmployeeResponseDTO {
     private String cpf;
     private String status;
     private String partnerName;
+    private String observation;
     private List<DocumentResponseDTO> documents;
     private List<PartnerEmployeeHistoryResponseDTO> histories;
 
