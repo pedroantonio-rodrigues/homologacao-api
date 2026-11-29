@@ -3,7 +3,7 @@
 API REST (`com.gestao.homologacao`) para homologar funcionários de empresas terceirizadas.
 **Objetivo de negócio:** impedir que um trabalhador execute serviços sem a documentação obrigatória em dia (NR-10, NR-35, ASO). Avalie toda mudança por essa ótica: em caso de dúvida, o sistema não deve liberar.
 
-Retrato feito na Fase 0 e atualizado na Fase 1 (2026-11-29). Descreve o código como ele **é**. Projeto didático (sem empresa ou pessoas reais), desenvolvido com as melhores práticas de mercado.
+Retrato feito na Fase 0 e atualizado nas Fases 1 e 2 (2026-11-29). Descreve o código como ele **é**. Projeto didático (sem empresa ou pessoas reais), desenvolvido com as melhores práticas de mercado.
 
 ## Stack
 
@@ -31,20 +31,21 @@ Pacotes em `src/main/java/com/gestao/homologacao`:
 | Pacote | Conteúdo |
 |---|---|
 | `config` | `SecurityConfig` (`permitAll`, CSRF desligado) |
-| `controllers` | `PartnerController`, `PartnerEmployeeController`, `DocumentTypeController`, `DocumentController` |
-| `services` | `PartnerEmployeeService`, `DocumentService`, `FileStorageService` |
+| `controllers` | `PartnerController`, `PartnerEmployeeController` (rotas `/employees` e `/partners/{partnerId}/employees`), `DocumentTypeController`, `DocumentController` |
+| `services` | `PartnerService`, `PartnerEmployeeService`, `DocumentService`, `FileStorageService`, `PageRequests` (valida paginação e ordenação) |
 | `repositories` | `JpaRepository` de cada entidade, exceto `PartnerEmployeeHistory` (salvo por cascade) |
 | `entities` | `Partner`, `PartnerEmployee`, `PartnerEmployeeHistory`, `Document`, `DocumentHistory`, `DocumentType` |
 | `enums` | `PartnerStatus`, `EmployeeStatus`, `DocumentStatus` |
-| `dto` | `ApiError`, `DocumentDownload` (record), `DocumentResponseDTO`, `EmployeeApprovalRequestDTO`, `PartnerEmployeeRequestDTO`, `PartnerEmployeeResponseDTO`, `PartnerEmployeeHistoryResponseDTO` |
-| `exceptions` | `GlobalExceptionHandler`, `ResourceNotFoundException`, `BlockedActionException`, `FileNotFoundException`, `FileStorageException` |
+| `dto` | `ApiError`, `DocumentDownload` (record), `DocumentResponseDTO`, `DocumentReviewRequestDTO`, `EmployeeApprovalRequestDTO`, `PageResponseDTO` (record), `PartnerRequestDTO`, `PartnerResponseDTO`, `PartnerEmployeeRequestDTO`, `PartnerEmployeeResponseDTO`, `PartnerEmployeeHistoryResponseDTO` |
+| `exceptions` | `GlobalExceptionHandler`, `ResourceNotFoundException`, `BlockedActionException`, `ConflictException`, `InvalidRequestException`, `FileNotFoundException`, `FileStorageException` |
+| `validation` | `@Cpf`, `@Cnpj` (numérico e alfanumérico), `@ValidDocumentReview` e seus validadores |
 
 ### Relações
 
 - `Partner` 1:N `PartnerEmployee` (cascade ALL)
 - `PartnerEmployee` 1:N `Document` e 1:N `PartnerEmployeeHistory` (cascade ALL)
 - `Document` N:1 `DocumentType`; `Document` 1:N `DocumentHistory` (cascade ALL: apagar o documento apaga o histórico dele)
-- Nenhuma coluna tem `nullable=false`; a única restrição de unicidade é `PartnerEmployee.cpf`.
+- Nenhuma coluna tem `nullable=false`. Unicidade: `PartnerEmployee.cpf` (texto gravado) e o CNPJ do parceiro sem pontuação (índice `uk_partners_cnpj`, `V2__cnpj_unico.sql`).
 
 ### Status
 
@@ -54,24 +55,25 @@ Pacotes em `src/main/java/com/gestao/homologacao`:
 
 ### Fluxo
 
-1. `POST /partners`, `POST /document-types` (entidades JPA direto como corpo).
-2. `POST /employees/{partnerId}` cria em `PENDING_DOCUMENTS`.
+1. `POST /partners` (`companyName`, `cnpj`; nasce `PENDING`) e `POST /document-types` (entidade JPA direto como corpo).
+2. `POST /partners/{partnerId}/employees` (`name`, `cpf`, `position`) cria em `PENDING_DOCUMENTS`.
 3. `POST /documents/upload` grava o arquivo (nome UUID) e cria o documento em `UNDER_REVIEW`.
-4. `PATCH /documents/{id}/status` (`DocumentService.updateStatus`) muda o status, grava `DocumentHistory` e chama `PartnerEmployeeService.checkHomologation`.
+4. `PATCH /documents/{id}/status` (corpo `status`, só `VALID` ou `REJECTED`, e `observation`, obrigatória na rejeição; `DocumentService.updateStatus`) muda o status, grava `DocumentHistory` e chama `PartnerEmployeeService.checkHomologation`.
 5. `checkHomologation` ignora quem está `HOMOLOGATED` ou `ACTIVE`; se houver ao menos um tipo obrigatório e um documento `VALID` para cada um, passa a `HOMOLOGATED` e grava histórico. Só promove, nunca rebaixa.
 6. `PATCH /employees/{id}/status` (`PartnerEmployeeService.updateStatus`) aceita qualquer transição, com uma única trava: `ACTIVE` exige estado atual `HOMOLOGATED`.
 
-Demais rotas: `GET /partners`; `GET /employees?status=`, `/employees/{id}`, `/employees/pending-review`; `GET /document-types`, `/{id}`, `/required`; `DELETE /document-types/{id}`; `GET /documents/employee/{employeeId}`, `/documents/download/{id}`; `DELETE /documents/{id}`.
+Demais rotas: `GET /partners` e `GET /employees?status=` (paginadas: `page`, `size` até 100, `sort` por campos permitidos; resposta `PageResponseDTO`); `GET /employees/{id}`, `/employees/pending-review`; `GET /document-types`, `/{id}`, `/required`; `DELETE /document-types/{id}`; `GET /documents/employee/{employeeId}`, `/documents/download/{id}`; `DELETE /documents/{id}`.
 
 ## Convenções observadas
 
-- Camadas: controller, service, repository. **Exceções:** `PartnerController` e `DocumentTypeController` usam o repository direto (não há service); `PartnerEmployeeController` consulta repositories em `list` e `findById`.
-- DTOs com sufixo `RequestDTO`/`ResponseDTO`, classes Lombok `@Getter @Setter`; conversão manual por métodos `convertToResponseDTO` (o mapeamento de documento está duplicado nos dois services). **Exceção:** parceiros e tipos de documento expõem entidades.
+- Camadas: controller, service, repository. **Exceção:** `DocumentTypeController` usa o repository direto (não há service).
+- DTOs com sufixo `RequestDTO`/`ResponseDTO`, classes Lombok `@Getter @Setter`; conversão manual por métodos `convertToResponseDTO` (o mapeamento de documento está duplicado nos dois services). **Exceção:** tipos de documento expõem entidades.
 - Entidades: `@Getter @Setter`, id `IDENTITY`, enums como `STRING`.
-- Injeção de dependência misturada: construtor em `DocumentService`, `DocumentController` e `FileStorageService`; `@Autowired` em campo em `PartnerEmployeeService`, `PartnerController`, `PartnerEmployeeController` e `DocumentTypeController`. Em código novo, preferir construtor.
-- Transações: `jakarta.transaction.Transactional` nos métodos de escrita dos services; leituras dependem de `open-in-view` (ligado por padrão).
-- Erros: regra de negócio violada lança `BlockedActionException` (403); inexistente, `ResourceNotFoundException` (404). O `GlobalExceptionHandler` responde `ApiError` para validação, essas duas e `RuntimeException`. Esse último transforma em **500** (com a mensagem interna) inclusive `FileNotFoundException`, JSON inválido, enum inválido, CPF duplicado e upload grande demais. Erros do Spring que não são `RuntimeException` (rota inexistente, parâmetro ausente) saem no formato padrão do Boot.
-- Validação: `@Valid` apenas nos dois corpos de `/employees`.
+- Injeção de dependência por construtor. **Exceção:** `@Autowired` em campo em `DocumentTypeController`. Em código novo, usar construtor.
+- Transações: `jakarta.transaction.Transactional` nos métodos de escrita dos services mais antigos; leituras de funcionário e parceiro (e `PartnerService`) usam a anotação do Spring (`readOnly = true`). `DocumentService.getDocumentsByEmployee` e os tipos de documento ainda dependem de `open-in-view` (ligado por padrão).
+- Paginação: sem fetch join de coleção; coleções carregadas em lote (`default_batch_fetch_size`).
+- Erros: tudo em `ApiError` pelo `GlobalExceptionHandler` (estende `ResponseEntityExceptionHandler`). `BlockedActionException` (403) para regra de negócio; `ResourceNotFoundException` e `FileNotFoundException` (404); `ConflictException` e `DataIntegrityViolationException` (409, mensagem genérica no segundo caso); validação, corpo ou parâmetro inválido e `InvalidRequestException` (400); demais `RuntimeException` (500 sem detalhes internos, exceto `FileStorageException`).
+- Validação: `@Valid` nos corpos de parceiro, funcionário, status de funcionário e revisão de documento. Tipos de documento continuam sem validação. Enum no JSON somente pelo nome.
 - Nomes: classes, métodos e campos em inglês; comentários, mensagens de erro, descrições Swagger e nomes de testes (`deve...`, `naoDeve...`) em português. Commits antigos em inglês; os novos devem ser em português.
 
 ## Regras de negócio (README) e situação real
@@ -91,17 +93,17 @@ Não trate as lacunas acima como comportamento desejado. Há **regras aprovadas*
 | Risco | Onde |
 |---|---|
 | `POST` com `id` existente sobrescreve parceiro ou tipo de documento | `PartnerController.create`, `DocumentTypeController.create` (entidade como corpo + `save`) |
+| CPF antigo com pontuação não colide com o mesmo CPF sem pontuação | índice de `PartnerEmployee.cpf` |
 | `required` nulo causa `NullPointerException` (500) em `/document-types/required` e na verificação de homologação | `DocumentTypeController.getRequiredTypes`, `PartnerEmployeeService.checkHomologation` |
 | Nenhum caminho preenche `expirationDate` | `DocumentService.uploadDocument` e `updateStatus` |
 | XSS armazenado: upload sem validação de tipo e download `inline` com o tipo detectado do arquivo | `DocumentController.downloadFile`, `FileStorageService` |
-| CORS (`http://localhost:5173`) só em dois controllers; parceiros e tipos de documento ficam sem | `PartnerEmployeeController` e `DocumentController` têm `@CrossOrigin` |
-| `position` do funcionário nunca é preenchido | `PartnerEmployeeRequestDTO`, `PartnerEmployeeService.createEmployee` |
+| CORS (`http://localhost:5173`) só em dois controllers; `/partners` (`PartnerController`) e tipos de documento ficam sem | `PartnerEmployeeController` e `DocumentController` têm `@CrossOrigin` |
 
 ## Regras de trabalho
 
 - **Toda mudança de status (documento ou funcionário) gera histórico.** Vale para qualquer caminho novo ou alterado.
 - **Toda mudança de schema é uma nova migração Flyway** em `src/main/resources/db/migration` (`V2__descricao.sql` em diante). Nunca editar migração já aplicada, inclusive a `V1__baseline.sql`. O Hibernate usa `ddl-auto=validate`.
-- **Fluxo de trabalho:** seguir o padrão do time em [CONTRIBUTING.md](CONTRIBUTING.md) (GitHub Project, branches `DEV-N` a partir de `develop`, commits completos com mensagem curta em português e sem assinatura, pull request; merge em `develop` somente com revisor aprovando e CI verde, e as exceções que exigem o dono do projeto estão no padrão).
+- **Fluxo de trabalho:** seguir o padrão do time em [CONTRIBUTING.md](CONTRIBUTING.md) (GitHub Project, branches `DEV-N` a partir de `develop`, commits completos com mensagem curta em português e sem assinatura, pull request; merge em `develop` somente com revisor aprovando e CI verde; mudanças de regra de trabalho, merge, revisão, CI ou proteção de branch exigem o "ok" do dono do projeto, assim como as demais exceções do padrão).
 - Preservar alterações não commitadas do usuário; adicionar arquivos ao commit pelo nome.
 - **Não inventar nomes de classes ou métodos:** conferir no código antes de citar ou chamar.
 - **Ambiguidade de negócio deve ser perguntada**, não presumida.
