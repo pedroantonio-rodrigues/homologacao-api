@@ -16,9 +16,13 @@ import com.gestao.homologacao.repositories.DocumentHistoryRepository;
 import com.gestao.homologacao.repositories.DocumentRepository;
 import com.gestao.homologacao.repositories.DocumentTypeRepository;
 import com.gestao.homologacao.repositories.PartnerEmployeeRepository;
-import jakarta.transaction.Transactional;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -26,6 +30,8 @@ import java.util.List;
 
 @Service
 public class DocumentService {
+
+    private static final Logger logger = LoggerFactory.getLogger(DocumentService.class);
 
     private final DocumentRepository documentRepository;
     private final DocumentHistoryRepository documentHistoryRepository;
@@ -70,9 +76,10 @@ public class DocumentService {
         return convertToResponseDTO(saved);
     }
 
+    @Transactional(readOnly = true)
     public List<DocumentResponseDTO> getDocumentsByEmployee(Long employeeId) {
         return documentRepository.findByEmployeeId(employeeId).stream()
-                .map(this::convertToResponseDTO)
+                .map(DocumentResponseDTO::from)
                 .toList();
     }
 
@@ -80,6 +87,8 @@ public class DocumentService {
     public DocumentResponseDTO updateStatus(Long id, DocumentStatus status, String observation) {
         Document doc = documentRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Documento não encontrado com o ID: " + id));
+
+        validateStatusTransition(doc.getStatus(), status);
 
         doc.setStatus(status);
         doc.setObservation(observation);
@@ -95,7 +104,7 @@ public class DocumentService {
         // Checa se o funcionário cumpriu todos os documentos obrigatórios
         partnerEmployeeService.checkHomologation(saved.getEmployee().getId());
 
-        return convertToResponseDTO(saved);
+        return DocumentResponseDTO.from(saved);
     }
 
     @Transactional
@@ -103,12 +112,21 @@ public class DocumentService {
         Document doc = documentRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Documento não encontrado com o ID: " + id));
 
-        if (doc.getEmployee().getStatus() == EmployeeStatus.HOMOLOGATED) {
+        if (doc.getEmployee() != null && doc.getEmployee().getStatus() == EmployeeStatus.HOMOLOGATED) {
             throw new BlockedActionException("Ação Bloqueada: Não é possível remover documentos de um funcionário já HOMOLOGADO.");
         }
 
+        if (doc.getStatus() != DocumentStatus.UNDER_REVIEW) {
+            throw new BlockedActionException("Ação Bloqueada: Somente documentos em revisão (UNDER_REVIEW) podem ser removidos.");
+        }
+
+        if (documentHistoryRepository.existsByDocumentId(doc.getId())) {
+            throw new BlockedActionException("Ação Bloqueada: Não é possível remover um documento que já possui histórico de revisão.");
+        }
+
+        String filePath = doc.getFilePath();
         documentRepository.delete(doc);
-        fileStorageService.delete(doc.getFilePath()); // remove também o arquivo físico
+        deleteFileAfterCommit(doc.getId(), filePath);
     }
 
     public DocumentDownload loadDocumentForDownload(Long id) {
@@ -129,17 +147,46 @@ public class DocumentService {
     }
 
     public DocumentResponseDTO convertToResponseDTO(Document doc) {
-        DocumentResponseDTO dto = new DocumentResponseDTO();
-        dto.setId(doc.getId());
-        dto.setFileName(doc.getFileName());
-        dto.setUploadDate(doc.getUploadDate());
+        return DocumentResponseDTO.from(doc);
+    }
 
-        if (doc.getStatus() != null) {
-            dto.setStatus(doc.getStatus().toString());
+    private void validateStatusTransition(DocumentStatus currentStatus, DocumentStatus newStatus) {
+        if (currentStatus == null || newStatus == null) {
+            throw new BlockedActionException("Transição de status de documento não permitida.");
         }
-        if (doc.getDocumentType() != null) {
-            dto.setTypeName(doc.getDocumentType().getName());
+        if (currentStatus == newStatus) {
+            throw new BlockedActionException("O documento já está com o status " + currentStatus + ".");
         }
-        return dto;
+        boolean allowed = (currentStatus == DocumentStatus.UNDER_REVIEW
+                && (newStatus == DocumentStatus.VALID || newStatus == DocumentStatus.REJECTED))
+                || (currentStatus == DocumentStatus.VALID && newStatus == DocumentStatus.REJECTED);
+
+        if (!allowed) {
+            throw new BlockedActionException(
+                    "Transição de status não permitida: não é possível alterar um documento de "
+                            + currentStatus + " para " + newStatus + ".");
+        }
+    }
+
+    // Remove o arquivo físico apenas após o commit da transação, evitando perda de arquivo em caso de rollback
+    private void deleteFileAfterCommit(Long documentId, String filePath) {
+        if (filePath == null) {
+            return;
+        }
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    try {
+                        fileStorageService.delete(filePath);
+                    } catch (RuntimeException ex) {
+                        logger.error("Falha ao remover o arquivo físico '{}' após a exclusão do documento {}.",
+                                filePath, documentId, ex);
+                    }
+                }
+            });
+        } else {
+            fileStorageService.delete(filePath);
+        }
     }
 }
