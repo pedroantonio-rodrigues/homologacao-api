@@ -33,7 +33,7 @@ Copie `.env.example` para `.env` na raiz do projeto e ajuste os valores:
 cp .env.example .env
 ```
 
-O `.env` é ignorado pelo git. A aplicação o carrega por `spring.config.import`, a partir do **diretório de trabalho** (rode os comandos na raiz do projeto; na IDE, mantenha a raiz como *working directory*). Variáveis de ambiente do sistema têm prioridade sobre o arquivo. O arquivo segue o formato `.properties`: `CHAVE=valor`, sem aspas e com barra invertida duplicada.
+O `.env` é ignorado pelo git. A aplicação o carrega por `spring.config.import`, a partir do **diretório de trabalho** (rode os comandos na raiz do projeto; na IDE, mantenha a raiz como *working directory*). Variáveis de ambiente do sistema têm prioridade sobre o arquivo. O arquivo segue o formato `.properties`: `CHAVE=valor`, sem aspas e com barra invertida duplicada. Ele é lido como **ISO-8859-1**: um arquivo salvo em UTF-8 corrompe caracteres acentuados (a autenticação falha, por exemplo). Nesses casos, use o escape Unicode (`\u00e7` para `ç`) ou prefira senhas somente com caracteres ASCII.
 
 ### 2. Banco de dados
 
@@ -47,25 +47,92 @@ Em um banco vazio não há mais nada a fazer: o Flyway cria o schema na primeira
 
 #### Banco criado antes do Flyway (uma única vez)
 
-Bancos gerados pela versão anterior (`ddl-auto=update`) já têm as tabelas e uma `flyway_schema_history` **vazia**. Com essa tabela presente, o Flyway tenta executar a `V1__baseline.sql` (mesmo com *baseline* ligado) e falha com `relation "partners" already exists`; a transação é desfeita e nada muda. Troque `<container>` pelo nome do seu container (no Git Bash, antes, `export MSYS_NO_PATHCONV=1` para os caminhos `/tmp` não serem convertidos):
+Bancos gerados pela versão anterior (`ddl-auto=update`) já têm as tabelas e uma `flyway_schema_history` **vazia**. Com essa tabela presente, o Flyway tenta executar a `V1__baseline.sql` (mesmo com *baseline* ligado) e falha com `relation "partners" already exists`; a transação é desfeita e nada muda.
 
-1. Faça backup (ele contém dados pessoais: guarde-o fora do repositório):
+Antes de começar:
+
+- pare a aplicação e rode os comandos na raiz do projeto;
+- troque `<container>` pelo nome do seu container e `AAAAMMDD-HHMM` pela data e hora atuais;
+- no Git Bash, rode `export MSYS_NO_PATHCONV=1` para os caminhos `/tmp` não serem convertidos;
+- se **qualquer** comando terminar com erro, **pare** e não siga para o próximo.
+
+1. Faça o backup, copie-o para fora do repositório (ele contém dados pessoais) e apague o arquivo de dentro do container. Se o `pg_dump` ou o `docker cp` falhar, **pare**:
    ```bash
-   docker exec <container> pg_dump -U postgres -d homologacao_db -Fc -f /tmp/backup.dump
-   docker cp <container>:/tmp/backup.dump ../homologacao-backup.dump
+   docker exec <container> pg_dump -U postgres -d homologacao_db -Fc -f /tmp/homologacao-AAAAMMDD-HHMM.dump
+   docker cp <container>:/tmp/homologacao-AAAAMMDD-HHMM.dump ../homologacao-AAAAMMDD-HHMM.dump
+   docker exec <container> rm /tmp/homologacao-AAAAMMDD-HHMM.dump
    ```
-2. Confirme que o histórico está vazio. O resultado deve ser `0`; se não for, **pare**:
+2. Verifique o backup **copiado**, restaurando-o em um banco temporário. O `pg_restore` deve terminar sem erro e as contagens dos dois bancos devem ser iguais:
+   ```bash
+   docker cp ../homologacao-AAAAMMDD-HHMM.dump <container>:/tmp/verificar.dump
+   docker exec <container> createdb -U postgres homologacao_verificacao
+   docker exec <container> pg_restore -U postgres --exit-on-error -d homologacao_verificacao /tmp/verificar.dump
+   docker exec <container> psql -U postgres -d homologacao_db -c "select (select count(*) from partners), (select count(*) from partner_employees), (select count(*) from documents), (select count(*) from document_history)"
+   docker exec <container> psql -U postgres -d homologacao_verificacao -c "select (select count(*) from partners), (select count(*) from partner_employees), (select count(*) from documents), (select count(*) from document_history)"
+   docker exec <container> dropdb -U postgres homologacao_verificacao
+   docker exec <container> rm /tmp/verificar.dump
+   ```
+3. Confirme que o histórico está vazio. O resultado deve ser `0`; se não for, **pare**:
    ```bash
    docker exec <container> psql -U postgres -d homologacao_db -c "select count(*) from flyway_schema_history"
    ```
-3. Remova a tabela vazia:
+4. Compare o schema do banco com o da `V1`. O *baseline* não executa o script, e o `ddl-auto=validate` confere **apenas tabelas, colunas e tipos**: restrições `unique`, chaves estrangeiras e `check` ausentes ou diferentes passam despercebidas.
+   ```bash
+   docker exec <container> pg_dump -U postgres -d homologacao_db --schema-only -T flyway_schema_history --restrict-key=comparacao -f /tmp/schema_atual.sql
+   docker cp src/main/resources/db/migration/V1__baseline.sql <container>:/tmp/V1__baseline.sql
+   docker exec <container> createdb -U postgres homologacao_referencia
+   docker exec <container> psql -U postgres -d homologacao_referencia -v ON_ERROR_STOP=1 -q -f /tmp/V1__baseline.sql
+   docker exec <container> pg_dump -U postgres -d homologacao_referencia --schema-only -T flyway_schema_history --restrict-key=comparacao -f /tmp/schema_v1.sql
+   docker exec <container> diff /tmp/schema_atual.sql /tmp/schema_v1.sql
+   docker exec <container> dropdb -U postgres homologacao_referencia
+   docker exec <container> rm /tmp/schema_atual.sql /tmp/schema_v1.sql /tmp/V1__baseline.sql
+   ```
+   O `diff` não deve mostrar nada (ele termina com erro quando há diferenças; os dois últimos comandos são só limpeza e podem ser executados de qualquer forma). Em um banco que já foi restaurado de um backup, é esperado que as linhas `CHECK` apareçam escritas de outra forma (`ARRAY[('A'::character varying)::text, ...]` em vez de `(ARRAY['A'::character varying, ...])::text[]`), desde que os valores sejam os mesmos. Qualquer outra diferença: **pare**.
+5. Remova a tabela vazia:
    ```bash
    docker exec <container> psql -U postgres -d homologacao_db -c "drop table flyway_schema_history"
    ```
-4. No `.env`, ative `FLYWAY_BASELINE_ON_MIGRATE=true` e execute a aplicação. O Flyway registra a versão 1 como *baseline*, sem executar o script nem alterar dados.
-5. **Remova essa linha** do `.env`.
+6. Confira se a `DB_URL` (no `.env` ou no ambiente) aponta para o banco que você acabou de preparar e execute a aplicação **uma vez** com a opção passada só no comando. Não a grave no `.env`.
 
-A opção fica desligada por padrão porque, ligada, marca **qualquer** banco não vazio e sem histórico como já estando na versão 1. Apontada para o banco errado, criaria nele a tabela de histórico e aplicaria as migrações seguintes. O `ddl-auto=validate` impede a aplicação de subir se o schema não corresponder às entidades, mas só atua depois do Flyway.
+   PowerShell (depois de ver a aplicação subir, encerre com `Ctrl+C` e rode a última linha):
+   ```powershell
+   $env:FLYWAY_BASELINE_ON_MIGRATE = "true"
+   .\mvnw.cmd spring-boot:run
+   Remove-Item Env:FLYWAY_BASELINE_ON_MIGRATE
+   ```
+   Git Bash, Linux, macOS (a variável vale apenas para esse comando):
+   ```bash
+   FLYWAY_BASELINE_ON_MIGRATE=true ./mvnw spring-boot:run
+   ```
+   O Flyway registra a versão 1 como *baseline*, sem executar o script nem alterar dados. As próximas execuções são feitas sem a variável.
+
+#### Restaurar o backup
+
+Restaure em um banco **novo**, e não por cima do existente (isso gera erros e deixa o resultado misturado):
+
+```bash
+docker cp ../homologacao-AAAAMMDD-HHMM.dump <container>:/tmp/restaurar.dump
+docker exec <container> createdb -U postgres homologacao_db_restaurado
+docker exec <container> pg_restore -U postgres --exit-on-error -d homologacao_db_restaurado /tmp/restaurar.dump
+docker exec <container> rm /tmp/restaurar.dump
+```
+
+Depois, aponte a `DB_URL` para `homologacao_db_restaurado`. O backup feito no passo 1 traz a `flyway_schema_history` vazia, então repita o procedimento a partir do passo 3, usando o nome do banco restaurado.
+
+#### Baseline aplicado no banco errado
+
+A opção fica desligada por padrão porque, ligada, marca **qualquer** banco não vazio e sem histórico como já estando na versão 1: cria nele a `flyway_schema_history` e aplica as migrações posteriores à `V1`. O `ddl-auto=validate` só atua depois disso; se a aplicação falhar com `Schema-validation: missing table`, o histórico já terá sido criado.
+
+1. No log, a linha `Database: jdbc:postgresql://...` mostra qual banco foi alterado. Confira o conteúdo do histórico nele:
+   ```bash
+   docker exec <container> psql -U postgres -d <banco-errado> -c "select installed_rank, version, type, installed_on from flyway_schema_history order by installed_rank"
+   ```
+2. Somente se houver **uma única linha**, do tipo `BASELINE`, com `installed_on` no momento da execução indevida, remova a tabela:
+   ```bash
+   docker exec <container> psql -U postgres -d <banco-errado> -c "drop table flyway_schema_history"
+   ```
+   Com outras linhas, **não remova**: há migrações registradas ou o histórico já existia; analise antes de qualquer mudança.
+3. Corrija a `DB_URL`.
 
 ### 3. Executar
 
@@ -82,7 +149,7 @@ A API sobe em `http://localhost:8080` e a documentação interativa fica em **`h
 ./mvnw verify
 ```
 
-Exigem apenas o JDK 21 e o Docker em execução. O Testcontainers cria um PostgreSQL 18 descartável, aplica as migrações e o remove ao final; o banco local não é usado. O mesmo comando roda no GitHub Actions (`.github/workflows/ci.yml`) em pull requests e em pushes para `develop` e `main`.
+Exigem apenas o JDK 21 e o Docker em execução. O Testcontainers cria um PostgreSQL 18 descartável, aplica as migrações e o remove ao final; os testes atuais não usam o banco local. Um `@SpringBootTest` sem `@Import(TestcontainersConfiguration.class)` falha por apontar para um host inválido, **exceto** se houver `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME` ou `SPRING_DATASOURCE_PASSWORD` no ambiente: nesse caso, ele pode conectar no banco externo (ver limitações). O mesmo comando roda no GitHub Actions (`.github/workflows/ci.yml`) em pull requests e em pushes para `develop` e `main`.
 
 ### Configuração
 
@@ -91,8 +158,8 @@ Exigem apenas o JDK 21 e o Docker em execução. O Testcontainers cria um Postgr
 | `DB_URL` | obrigatória | URL JDBC do banco |
 | `DB_USERNAME` | obrigatória | Usuário do banco |
 | `DB_PASSWORD` | obrigatória | Senha do banco |
-| `FLYWAY_BASELINE_ON_MIGRATE` | `false` | Somente na adoção do Flyway em um banco já existente |
-| `spring.jpa.hibernate.ddl-auto` | `validate` | O Hibernate apenas confere o schema |
+| `FLYWAY_BASELINE_ON_MIGRATE` | `false` | Somente na adoção do Flyway em um banco já existente, passada apenas no comando |
+| `spring.jpa.hibernate.ddl-auto` | `validate` | O Hibernate apenas confere tabelas, colunas e tipos (não confere `unique`, chaves estrangeiras nem `check`) |
 | `file.upload-dir` | `uploads` | Diretório onde os arquivos enviados são salvos |
 
 ### Mudanças de schema
@@ -194,3 +261,4 @@ src/main/java/com/gestao/homologacao
 
 - **Sem autenticação:** o `SecurityConfig` libera todas as rotas (`permitAll`) e o CSRF está desabilitado.
 - **Expiração de documentos:** o campo `expirationDate` existe, mas ainda não há rotina que marque documentos como `EXPIRED`.
+- **Isolamento dos testes (pendência):** variáveis `SPRING_DATASOURCE_*` no ambiente sobrepõem a URL inválida da configuração de teste; um teste sem o container conectaria no banco externo e aplicaria as migrações nele.
