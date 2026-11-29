@@ -146,4 +146,87 @@ class DocumentTypeControllerTest extends ApiIntegrationTest {
 
         Assertions.assertEquals(1, contar("document_types"));
     }
+
+    @Test
+    void deveRebaixarHomologadosEAtivosAoCriarNovoTipoObrigatorioPreservandoInativos() throws Exception {
+        DocumentType aso = criarTipo("ASO", true);
+
+        PartnerEmployee homologado = criarFuncionario("Maria", "52998224725", EmployeeStatus.HOMOLOGATED);
+        criarDocumento(homologado, aso, DocumentStatus.VALID);
+
+        PartnerEmployee ativo = criarFuncionario("João", "11144477735", EmployeeStatus.ACTIVE);
+        criarDocumento(ativo, aso, DocumentStatus.VALID);
+
+        PartnerEmployee inativo = criarFuncionario("Ana", "12345678909", EmployeeStatus.INACTIVE);
+        criarDocumento(inativo, aso, DocumentStatus.VALID);
+
+        enviar(POST, "/document-types", Map.of("name", "NR-35", "required", true))
+                .andExpect(status().isOk());
+
+        Assertions.assertEquals("PENDING_DOCUMENTS",
+                jdbcTemplate.queryForObject("select status from partner_employees where id = " + homologado.getId(), String.class));
+        Assertions.assertEquals("PENDING_DOCUMENTS",
+                jdbcTemplate.queryForObject("select status from partner_employees where id = " + ativo.getId(), String.class));
+        Assertions.assertEquals("INACTIVE",
+                jdbcTemplate.queryForObject("select status from partner_employees where id = " + inativo.getId(), String.class));
+
+        List<Map<String, Object>> historicos = linhas(
+                "select employee_id, old_status, new_status from partner_employee_history order by employee_id");
+        Assertions.assertEquals(2, historicos.size());
+        Assertions.assertEquals("HOMOLOGATED", historicos.get(0).get("old_status"));
+        Assertions.assertEquals("PENDING_DOCUMENTS", historicos.get(0).get("new_status"));
+        Assertions.assertEquals("ACTIVE", historicos.get(1).get("old_status"));
+        Assertions.assertEquals("PENDING_DOCUMENTS", historicos.get(1).get("new_status"));
+    }
+
+    @Test
+    void naoDeveRebaixarElegiveisAoCriarTipoOpcional() throws Exception {
+        DocumentType aso = criarTipo("ASO", true);
+        PartnerEmployee ativo = criarFuncionario("João", "11144477735", EmployeeStatus.ACTIVE);
+        criarDocumento(ativo, aso, DocumentStatus.VALID);
+
+        enviar(POST, "/document-types", Map.of("name", "Crachá", "required", false))
+                .andExpect(status().isOk());
+
+        Assertions.assertEquals("ACTIVE",
+                jdbcTemplate.queryForObject("select status from partner_employees", String.class));
+        Assertions.assertEquals(0, contar("partner_employee_history"));
+    }
+
+    @Test
+    void devePromoverPendenteElegivelAoExcluirTipoObrigatorioPreservandoInativo() throws Exception {
+        DocumentType aso = criarTipo("ASO", true);
+        DocumentType nr35 = criarTipo("NR-35", true);
+
+        PartnerEmployee pendente = criarFuncionario("Maria", "52998224725", EmployeeStatus.PENDING_DOCUMENTS);
+        criarDocumento(pendente, aso, DocumentStatus.VALID);
+
+        PartnerEmployee inativo = criarFuncionario("Ana", "12345678909", EmployeeStatus.INACTIVE);
+        criarDocumento(inativo, aso, DocumentStatus.VALID);
+
+        enviar(DELETE, "/document-types/" + nr35.getId(), "")
+                .andExpect(status().isNoContent());
+
+        Assertions.assertEquals("HOMOLOGATED",
+                jdbcTemplate.queryForObject("select status from partner_employees where id = " + pendente.getId(), String.class));
+        Assertions.assertEquals("INACTIVE",
+                jdbcTemplate.queryForObject("select status from partner_employees where id = " + inativo.getId(), String.class));
+        Assertions.assertEquals(1, contar("partner_employee_history"));
+    }
+
+    @Test
+    void deveRebaixarQuandoUltimoTipoObrigatorioEExcluido() throws Exception {
+        DocumentType unicoObrigatorio = criarTipo("NR-35", true);
+        PartnerEmployee homologado = criarFuncionario("Maria", "52998224725", EmployeeStatus.HOMOLOGATED);
+        PartnerEmployee ativo = criarFuncionario("João", "11144477735", EmployeeStatus.ACTIVE);
+
+        enviar(DELETE, "/document-types/" + unicoObrigatorio.getId(), "")
+                .andExpect(status().isNoContent());
+
+        Assertions.assertEquals("PENDING_DOCUMENTS",
+                jdbcTemplate.queryForObject("select status from partner_employees where id = " + homologado.getId(), String.class));
+        Assertions.assertEquals("PENDING_DOCUMENTS",
+                jdbcTemplate.queryForObject("select status from partner_employees where id = " + ativo.getId(), String.class));
+        Assertions.assertEquals(2, contar("partner_employee_history"));
+    }
 }

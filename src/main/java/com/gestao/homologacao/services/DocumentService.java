@@ -20,6 +20,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -83,16 +84,25 @@ public class DocumentService {
                 .toList();
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public DocumentResponseDTO updateStatus(Long id, DocumentStatus status, String observation) {
-        Document doc = documentRepository.findById(id)
+        DocumentRepository.DocumentEmployeeProjection projection = documentRepository.findEmployeeProjectionById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Documento não encontrado com o ID: " + id));
+
+        if (projection.getEmployeeId() != null) {
+            partnerEmployeeService.lockForStatusDecision(projection.getEmployeeId());
+        } else {
+            partnerEmployeeService.lockTypesForStatusDecision();
+        }
+
+        Document doc = documentRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Documento não encontrado com o ID: " + id));
 
         validateStatusTransition(doc.getStatus(), status);
 
         doc.setStatus(status);
         doc.setObservation(observation);
-        Document saved = documentRepository.save(doc);
+        Document saved = documentRepository.saveAndFlush(doc);
 
         // Registra a mudança no histórico do documento
         DocumentHistory log = new DocumentHistory();
@@ -101,15 +111,26 @@ public class DocumentService {
         log.setObservation(observation);
         documentHistoryRepository.save(log);
 
-        // Checa se o funcionário cumpriu todos os documentos obrigatórios
-        partnerEmployeeService.checkHomologation(saved.getEmployee().getId());
+        // Reavalia a elegibilidade do funcionário na mesma transação
+        if (saved.getEmployee() != null && saved.getEmployee().getId() != null) {
+            partnerEmployeeService.checkHomologation(saved.getEmployee().getId());
+        }
 
         return DocumentResponseDTO.from(saved);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void deleteDocument(Long id) {
-        Document doc = documentRepository.findById(id)
+        DocumentRepository.DocumentEmployeeProjection projection = documentRepository.findEmployeeProjectionById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Documento não encontrado com o ID: " + id));
+
+        if (projection.getEmployeeId() != null) {
+            partnerEmployeeService.lockForStatusDecision(projection.getEmployeeId());
+        } else {
+            partnerEmployeeService.lockTypesForStatusDecision();
+        }
+
+        Document doc = documentRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Documento não encontrado com o ID: " + id));
 
         if (doc.getEmployee() != null && doc.getEmployee().getStatus() == EmployeeStatus.HOMOLOGATED) {
@@ -124,9 +145,23 @@ public class DocumentService {
             throw new BlockedActionException("Ação Bloqueada: Não é possível remover um documento que já possui histórico de revisão.");
         }
 
+        Long docId = doc.getId();
+        Long employeeId = doc.getEmployee() != null ? doc.getEmployee().getId() : null;
         String filePath = doc.getFilePath();
+
+        if (doc.getEmployee() != null
+                && org.hibernate.Hibernate.isInitialized(doc.getEmployee().getDocuments())
+                && doc.getEmployee().getDocuments() != null) {
+            doc.getEmployee().getDocuments().remove(doc);
+        }
+
         documentRepository.delete(doc);
-        deleteFileAfterCommit(doc.getId(), filePath);
+        documentRepository.flush();
+        deleteFileAfterCommit(docId, filePath);
+
+        if (employeeId != null) {
+            partnerEmployeeService.checkHomologation(employeeId);
+        }
     }
 
     public DocumentDownload loadDocumentForDownload(Long id) {
@@ -173,20 +208,20 @@ public class DocumentService {
         if (filePath == null) {
             return;
         }
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    try {
-                        fileStorageService.delete(filePath);
-                    } catch (RuntimeException ex) {
-                        logger.error("Falha ao remover o arquivo físico '{}' após a exclusão do documento {}.",
-                                filePath, documentId, ex);
-                    }
-                }
-            });
-        } else {
-            fileStorageService.delete(filePath);
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            throw new IllegalStateException(
+                    "A sincronização de transação deve estar ativa para agendar a exclusão do arquivo físico.");
         }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                try {
+                    fileStorageService.delete(filePath);
+                } catch (RuntimeException ex) {
+                    logger.error("Falha ao remover o arquivo físico '{}' após a exclusão do documento {}.",
+                            filePath, documentId, ex);
+                }
+            }
+        });
     }
 }

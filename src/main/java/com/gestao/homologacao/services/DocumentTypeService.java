@@ -8,6 +8,7 @@ import com.gestao.homologacao.exceptions.ResourceNotFoundException;
 import com.gestao.homologacao.repositories.DocumentRepository;
 import com.gestao.homologacao.repositories.DocumentTypeRepository;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
@@ -17,20 +18,26 @@ public class DocumentTypeService {
 
     private final DocumentTypeRepository documentTypeRepository;
     private final DocumentRepository documentRepository;
+    private final PartnerEmployeeService partnerEmployeeService;
 
     public DocumentTypeService(DocumentTypeRepository documentTypeRepository,
-                               DocumentRepository documentRepository) {
+                               DocumentRepository documentRepository,
+                               PartnerEmployeeService partnerEmployeeService) {
         this.documentTypeRepository = documentTypeRepository;
         this.documentRepository = documentRepository;
+        this.partnerEmployeeService = partnerEmployeeService;
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public DocumentTypeResponseDTO create(DocumentTypeRequestDTO dto) {
+        documentTypeRepository.lockInExclusiveMode();
+
         DocumentType documentType = new DocumentType();
         documentType.setName(dto.getName());
         documentType.setRequired(dto.getRequired());
 
-        DocumentType saved = documentTypeRepository.save(documentType);
+        DocumentType saved = documentTypeRepository.saveAndFlush(documentType);
+        partnerEmployeeService.reevaluateAllEmployees();
         return convertToResponseDTO(saved);
     }
 
@@ -56,8 +63,10 @@ public class DocumentTypeService {
                 .toList();
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void delete(Long id) {
+        documentTypeRepository.lockInExclusiveMode();
+
         if (!documentTypeRepository.existsById(id)) {
             throw new ResourceNotFoundException("Tipo de documento não encontrado com o ID: " + id);
         }
@@ -67,6 +76,8 @@ public class DocumentTypeService {
         }
 
         documentTypeRepository.deleteById(id);
+        documentTypeRepository.flush();
+        partnerEmployeeService.reevaluateAllEmployees();
     }
 
     public DocumentTypeResponseDTO convertToResponseDTO(DocumentType entity) {

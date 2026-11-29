@@ -202,7 +202,7 @@ Toda mudança entra em uma nova migração em `src/main/resources/db/migration` 
 
 ### Status
 
-- **Funcionário:** `PENDING_DOCUMENTS` → `HOMOLOGATED` → `ACTIVE` / `INACTIVE`
+- **Funcionário:** `PENDING_DOCUMENTS` ⇄ `HOMOLOGATED` → `ACTIVE` (com retorno automático a `PENDING_DOCUMENTS` se deixar de estar elegível), além de `INACTIVE` (a partir de qualquer outro status, com retorno via reativação para `HOMOLOGATED` ou `PENDING_DOCUMENTS`).
 - **Documento:** `UNDER_REVIEW` → `VALID` ou `REJECTED`, e `VALID` → `REJECTED`. `REJECTED` e `EXPIRED` são finais (não podem ser alterados nem voltar a `UNDER_REVIEW`).
 
 ## Fluxo de homologação
@@ -212,18 +212,19 @@ Toda mudança entra em uma nova migração em `src/main/resources/db/migration` 
 3. Cadastrar o funcionário no parceiro (`POST /partners/{partnerId}/employees`). Ele começa como `PENDING_DOCUMENTS`.
 4. Enviar os documentos (`POST /documents/upload`). Cada documento entra como `UNDER_REVIEW`.
 5. Revisar cada documento (`PATCH /documents/{id}/status`) como `VALID` ou `REJECTED`; a rejeição exige uma observação (exposta na resposta dos documentos). A mudança fica registrada no histórico. Se um documento for rejeitado, um novo upload do mesmo tipo cria outro documento em `UNDER_REVIEW` e mantém o rejeitado.
-6. **Homologação automática:** a cada revisão, o sistema verifica se existe um documento `VALID` para **cada** tipo obrigatório. Se existir, o funcionário passa para `HOMOLOGATED` e a mudança fica registrada no histórico.
-7. Ativar o funcionário (`PATCH /employees/{id}/status` com `ACTIVE`).
+6. **Homologação e reavaliação automática:** o funcionário é elegível quando existe **ao menos um** tipo obrigatório e um documento `VALID` para **cada** tipo obrigatório (sem tipo obrigatório cadastrado, ninguém é elegível). Na mesma transação após revisão ou exclusão de documento e criação ou exclusão de tipo de documento, `PENDING_DOCUMENTS` elegível passa a `HOMOLOGATED`, e `HOMOLOGATED` ou `ACTIVE` não elegível retorna para `PENDING_DOCUMENTS`, gravando histórico. Funcionários `INACTIVE` nunca mudam de status automaticamente.
+7. Ativar (`PATCH /employees/{id}/status` com `ACTIVE`, revalidando a elegibilidade), inativar (`PATCH /employees/{id}/status` com `INACTIVE`) ou reativar (`POST /employees/{id}/reactivation`).
 
 ### Regras de negócio
 
-- Só é possível **ativar** um funcionário que já esteja `HOMOLOGATED`.
-- A **exclusão de documentos** só é permitida se o documento estiver em `UNDER_REVIEW`, sem registros de histórico em `DocumentHistory` e se o funcionário não estiver `HOMOLOGATED`. O arquivo físico só é apagado após o commit da transação.
-- Não é possível **excluir tipos de documento** que possuam documentos vinculados.
-- A revisão aceita somente `VALID` ou `REJECTED` (em `REJECTED` a observação é obrigatória) e permite apenas `UNDER_REVIEW` → `VALID` ou `REJECTED`, e `VALID` → `REJECTED`. `REJECTED` e `EXPIRED` são finais; repetir o status atual ou voltar para `UNDER_REVIEW` é bloqueado.
+- A homologação (`HOMOLOGATED`) é **somente automática**. `PATCH /employees/{id}/status` aceita apenas `ACTIVE` (partindo de `HOMOLOGATED` e revalidando a elegibilidade; se falhar, responde 403 sem alterar nada) e `INACTIVE` (partindo de qualquer outro status), recusando `HOMOLOGATED`, `PENDING_DOCUMENTS` e a repetição do status atual com 403.
+- A **reativação** (`POST /employees/{id}/reactivation`) é permitida somente para funcionários `INACTIVE` e define o novo status como `HOMOLOGATED` ou `PENDING_DOCUMENTS` conforme a elegibilidade atual, registrando histórico.
+- A **exclusão de documentos** só é permitida se o documento estiver em `UNDER_REVIEW`, sem registros de histórico em `DocumentHistory` e se o funcionário não estiver `HOMOLOGATED`, reavaliando o funcionário na mesma transação. O arquivo físico só é apagado após o commit da transação.
+- Não é possível **excluir tipos de documento** que possuam documentos vinculados; criar ou excluir tipos reavalia os funcionários na mesma transação.
+- A revisão aceita somente `VALID` ou `REJECTED` (em `REJECTED` a observação é obrigatória; `UNDER_REVIEW` e `EXPIRED` no corpo recebem 400) e permite apenas `UNDER_REVIEW` → `VALID` ou `REJECTED`, e `VALID` → `REJECTED`. `REJECTED` e `EXPIRED` são finais; repetir o status atual é bloqueado com 403.
 - Em caso de rejeição, o reenvio (`POST /documents/upload` do mesmo tipo) cria um novo documento e preserva o documento rejeitado.
 - Não há dois parceiros com o mesmo CNPJ nem dois funcionários com o mesmo CPF.
-- Toda mudança de status (documento ou funcionário) gera um registro de histórico.
+- Toda mudança efetiva de status (documento ou funcionário) gera um registro de histórico; quando não há mudança de status, nenhum histórico é gerado.
 - Os arquivos são salvos com nome UUID; o nome original é preservado para o download. Há proteção contra path traversal.
 
 ## Endpoints
@@ -241,25 +242,26 @@ Toda mudança entra em uma nova migração em `src/main/resources/db/migration` 
 | GET | `/employees?status=` | Lista funcionários, paginado, com filtro opcional por status |
 | GET | `/employees/{id}` | Detalhes do funcionário com documentos e histórico |
 | GET | `/employees/pending-review` | Funcionários com documentos aguardando revisão (sem paginação) |
-| PATCH | `/employees/{id}/status` | Altera o status (`{ "status", "observation" }`) |
+| PATCH | `/employees/{id}/status` | Ativa (`ACTIVE`, de `HOMOLOGATED` elegível) ou inativa (`INACTIVE`, de qualquer outro status) (`{ "status", "observation" }`) |
+| POST | `/employees/{id}/reactivation` | Reativa funcionário `INACTIVE` para `HOMOLOGATED` ou `PENDING_DOCUMENTS` conforme elegibilidade (`{ "observation" }` opcional) |
 
 ### Tipos de documento — `/document-types`
 | Método | Rota | Descrição |
 |---|---|---|
-| POST | `/document-types` | Cria tipo de documento (`{ "name", "required" }`); `id` enviado é ignorado |
+| POST | `/document-types` | Cria tipo de documento (`{ "name", "required" }`) e reavalia os funcionários; `id` enviado é ignorado |
 | GET | `/document-types` | Lista tipos |
 | GET | `/document-types/{id}` | Busca tipo por ID |
 | GET | `/document-types/required` | Lista apenas os obrigatórios |
-| DELETE | `/document-types/{id}` | Remove tipo (bloqueado se houver documentos vinculados) |
+| DELETE | `/document-types/{id}` | Remove tipo (bloqueado se houver documentos vinculados) e reavalia os funcionários |
 
 ### Documentos — `/documents`
 | Método | Rota | Descrição |
 |---|---|---|
 | POST | `/documents/upload` | Upload multipart (`employeeId`, `typeId`, `file`) |
 | GET | `/documents/employee/{employeeId}` | Documentos de um funcionário |
-| PATCH | `/documents/{id}/status` | Revisa o documento (`{ "status", "observation" }`) conforme transições permitidas e dispara a verificação de homologação |
+| PATCH | `/documents/{id}/status` | Revisa o documento (`{ "status", "observation" }`) conforme transições permitidas e reavalia o funcionário |
 | GET | `/documents/download/{id}` | Download do arquivo com o nome original |
-| DELETE | `/documents/{id}` | Remove o documento e o arquivo após o commit (somente em `UNDER_REVIEW`, sem histórico e se o funcionário não estiver homologado) |
+| DELETE | `/documents/{id}` | Remove o documento, reavalia o funcionário e apaga o arquivo após o commit (somente em `UNDER_REVIEW`, sem histórico e se o funcionário não estiver homologado) |
 
 ## Validação dos dados
 
@@ -269,8 +271,9 @@ Toda mudança entra em uma nova migração em `src/main/resources/db/migration` 
 | `required` (tipo de documento) | Obrigatório (booleano) |
 | `cpf` | Obrigatório: 11 números, **sem máscara**, dígitos verificadores corretos, sem sequência repetida |
 | `cnpj` | Obrigatório: 14 caracteres **sem máscara**, numérico ou alfanumérico (letras maiúsculas nas 12 primeiras posições, 2 dígitos numéricos no fim), dígitos verificadores corretos, sem sequência repetida |
-| `status` da revisão | Obrigatório: `VALID` ou `REJECTED` |
-| `observation` | Até 255 caracteres; obrigatória (não pode estar em branco) na rejeição de documento |
+| `status` da revisão de documento | Obrigatório: `VALID` ou `REJECTED` (`UNDER_REVIEW` e `EXPIRED` recebem 400) |
+| `status` do funcionário (`PATCH`) | Obrigatório; aceita apenas `ACTIVE` ou `INACTIVE` (`HOMOLOGATED`, `PENDING_DOCUMENTS` e repetição do status atual recebem 403) |
+| `observation` | Até 255 caracteres; obrigatória (não pode estar em branco) na rejeição de documento; opcional nas demais rotas (no `PATCH` de status e na reativação de funcionário, quando omitida ou em branco, é gravado um motivo padrão no funcionário e no histórico) |
 | Status no JSON | Somente pelo nome (números são recusados) |
 
 O dígito verificador do CNPJ segue o cálculo da Receita Federal para o formato alfanumérico (IN RFB 2.229/2024): módulo 11 com o valor de cada caractere igual ao código ASCII menos 48. Fontes: [perguntas e respostas da Receita Federal](https://www.gov.br/receitafederal/pt-br/centrais-de-conteudo/publicacoes/perguntas-e-respostas/cnpj/cnpj-alfanumerico.pdf) e [manual de cálculo do Serpro](https://serpro.gov.br/menu/noticias/videos/calculodvcnpjalfanaumerico.pdf).

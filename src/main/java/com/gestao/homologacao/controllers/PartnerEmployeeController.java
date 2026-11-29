@@ -1,6 +1,7 @@
 package com.gestao.homologacao.controllers;
 
 import com.gestao.homologacao.dto.EmployeeApprovalRequestDTO;
+import com.gestao.homologacao.dto.EmployeeReactivationRequestDTO;
 import com.gestao.homologacao.dto.PageResponseDTO;
 import com.gestao.homologacao.dto.PartnerEmployeeRequestDTO;
 import com.gestao.homologacao.dto.PartnerEmployeeResponseDTO;
@@ -72,6 +73,20 @@ public class PartnerEmployeeController {
         PartnerEmployeeResponseDTO response = partnerEmployeeService.updateStatus(id, dto);
 
         return ResponseEntity.ok(response);
+    }
+
+    @Operation(summary = "Reativa um funcionário inativo", description = "Reativa um funcionário com status INACTIVE, definindo o status como HOMOLOGATED ou PENDING_DOCUMENTS conforme a elegibilidade documental.")
+    @ApiResponses(value = {
+            @ApiResponse(responseCode = "200", description = "Funcionário reativado com sucesso"),
+            @ApiResponse(responseCode = "400", description = "Dados de entrada inválidos"),
+            @ApiResponse(responseCode = "403", description = "Funcionário não está inativo"),
+            @ApiResponse(responseCode = "404", description = "Funcionário não encontrado")
+    })
+    @PostMapping("/employees/{id}/reactivation")
+    public ResponseEntity<PartnerEmployeeResponseDTO> reactivate(
+            @PathVariable Long id,
+            @RequestBody(required = false) @Valid EmployeeReactivationRequestDTO dto) {
+        return ResponseEntity.ok(partnerEmployeeService.reactivate(id, dto));
     }
 
 }
