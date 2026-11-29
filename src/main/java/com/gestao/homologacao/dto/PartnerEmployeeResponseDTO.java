@@ -12,6 +12,7 @@ public class PartnerEmployeeResponseDTO {
     private Long id;
     private String name;
     private String cpf;
+    private String position;
     private String status;
     private String partnerName;
     private String observation;
