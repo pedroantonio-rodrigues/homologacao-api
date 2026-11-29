@@ -56,7 +56,7 @@ public class PartnerEmployeeService {
 
         // Busca dinamicamente os IDs dos tipos de documentos obrigatórios
         List<Long> requiredTypes = documentTypeRepository.findAll().stream()
-                .filter(DocumentType::getRequired)
+                .filter(type -> Boolean.TRUE.equals(type.getRequired()))
                 .map(DocumentType::getId)
                 .collect(Collectors.toList());
 

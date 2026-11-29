@@ -32,11 +32,11 @@ Pacotes em `src/main/java/com/gestao/homologacao`:
 |---|---|
 | `config` | `SecurityConfig` (`permitAll`, CSRF desligado) |
 | `controllers` | `PartnerController`, `PartnerEmployeeController` (rotas `/employees` e `/partners/{partnerId}/employees`), `DocumentTypeController`, `DocumentController` |
-| `services` | `PartnerService`, `PartnerEmployeeService`, `DocumentService`, `FileStorageService`, `PageRequests` (valida paginação e ordenação) |
+| `services` | `PartnerService`, `PartnerEmployeeService`, `DocumentService`, `DocumentTypeService`, `FileStorageService`, `PageRequests` (valida paginação e ordenação) |
 | `repositories` | `JpaRepository` de cada entidade, exceto `PartnerEmployeeHistory` (salvo por cascade) |
 | `entities` | `Partner`, `PartnerEmployee`, `PartnerEmployeeHistory`, `Document`, `DocumentHistory`, `DocumentType` |
 | `enums` | `PartnerStatus`, `EmployeeStatus`, `DocumentStatus` |
-| `dto` | `ApiError`, `DocumentDownload` (record), `DocumentResponseDTO`, `DocumentReviewRequestDTO`, `EmployeeApprovalRequestDTO`, `PageResponseDTO` (record), `PartnerRequestDTO`, `PartnerResponseDTO`, `PartnerEmployeeRequestDTO`, `PartnerEmployeeResponseDTO`, `PartnerEmployeeHistoryResponseDTO` |
+| `dto` | `ApiError`, `DocumentDownload` (record), `DocumentResponseDTO`, `DocumentReviewRequestDTO`, `DocumentTypeRequestDTO`, `DocumentTypeResponseDTO`, `EmployeeApprovalRequestDTO`, `PageResponseDTO` (record), `PartnerRequestDTO`, `PartnerResponseDTO`, `PartnerEmployeeRequestDTO`, `PartnerEmployeeResponseDTO`, `PartnerEmployeeHistoryResponseDTO` |
 | `exceptions` | `GlobalExceptionHandler`, `ResourceNotFoundException`, `BlockedActionException`, `ConflictException`, `InvalidRequestException`, `FileNotFoundException`, `FileStorageException` |
 | `validation` | `@Cpf`, `@Cnpj` (numérico e alfanumérico), `@ValidDocumentReview` e seus validadores |
 
@@ -45,7 +45,7 @@ Pacotes em `src/main/java/com/gestao/homologacao`:
 - `Partner` 1:N `PartnerEmployee` (cascade ALL)
 - `PartnerEmployee` 1:N `Document` e 1:N `PartnerEmployeeHistory` (cascade ALL)
 - `Document` N:1 `DocumentType`; `Document` 1:N `DocumentHistory` (cascade ALL: apagar o documento apaga o histórico dele)
-- Nenhuma coluna tem `nullable=false`. Unicidade: `PartnerEmployee.cpf` (texto gravado) e o CNPJ do parceiro sem pontuação (índice `uk_partners_cnpj`, `V2__cnpj_unico.sql`).
+- Colunas com `NOT NULL`: `document_types.required` (`V3__document_types_required_not_null.sql`). Demais colunas sem `nullable=false`. Unicidade: `PartnerEmployee.cpf` (texto gravado) e o CNPJ do parceiro sem pontuação (índice `uk_partners_cnpj`, `V2__cnpj_unico.sql`).
 
 ### Status
 
@@ -55,7 +55,7 @@ Pacotes em `src/main/java/com/gestao/homologacao`:
 
 ### Fluxo
 
-1. `POST /partners` (`companyName`, `cnpj`; nasce `PENDING`) e `POST /document-types` (entidade JPA direto como corpo).
+1. `POST /partners` (`companyName`, `cnpj`; nasce `PENDING`) e `POST /document-types` (`name`, `required`).
 2. `POST /partners/{partnerId}/employees` (`name`, `cpf`, `position`) cria em `PENDING_DOCUMENTS`.
 3. `POST /documents/upload` grava o arquivo (nome UUID) e cria o documento em `UNDER_REVIEW`.
 4. `PATCH /documents/{id}/status` (corpo `status`, só `VALID` ou `REJECTED`, e `observation`, obrigatória na rejeição; `DocumentService.updateStatus`) muda o status, grava `DocumentHistory` e chama `PartnerEmployeeService.checkHomologation`.
@@ -66,14 +66,14 @@ Demais rotas: `GET /partners` e `GET /employees?status=` (paginadas: `page`, `si
 
 ## Convenções observadas
 
-- Camadas: controller, service, repository. **Exceção:** `DocumentTypeController` usa o repository direto (não há service).
-- DTOs com sufixo `RequestDTO`/`ResponseDTO`, classes Lombok `@Getter @Setter`; conversão manual por métodos `convertToResponseDTO` (o mapeamento de documento está duplicado nos dois services). **Exceção:** tipos de documento expõem entidades.
+- Camadas: controller, service, repository.
+- DTOs com sufixo `RequestDTO`/`ResponseDTO`, classes Lombok `@Getter @Setter`; conversão manual por métodos `convertToResponseDTO` (o mapeamento de documento está duplicado nos dois services).
 - Entidades: `@Getter @Setter`, id `IDENTITY`, enums como `STRING`.
-- Injeção de dependência por construtor. **Exceção:** `@Autowired` em campo em `DocumentTypeController`. Em código novo, usar construtor.
-- Transações: `jakarta.transaction.Transactional` nos métodos de escrita dos services mais antigos; leituras de funcionário e parceiro (e `PartnerService`) usam a anotação do Spring (`readOnly = true`). `DocumentService.getDocumentsByEmployee` e os tipos de documento ainda dependem de `open-in-view` (ligado por padrão).
+- Injeção de dependência por construtor.
+- Transações: `jakarta.transaction.Transactional` nos métodos de escrita dos services mais antigos; leituras de funcionário, parceiro e tipos de documento (e `PartnerService`, `DocumentTypeService`) usam a anotação do Spring (`readOnly = true`). `DocumentService.getDocumentsByEmployee` ainda depende de `open-in-view` (ligado por padrão).
 - Paginação: sem fetch join de coleção; coleções carregadas em lote (`default_batch_fetch_size`).
 - Erros: tudo em `ApiError` pelo `GlobalExceptionHandler` (estende `ResponseEntityExceptionHandler`). `BlockedActionException` (403) para regra de negócio; `ResourceNotFoundException` e `FileNotFoundException` (404); `ConflictException` e `DataIntegrityViolationException` (409, mensagem genérica no segundo caso); validação, corpo ou parâmetro inválido e `InvalidRequestException` (400); demais `RuntimeException` (500 sem detalhes internos, exceto `FileStorageException`).
-- Validação: `@Valid` nos corpos de parceiro, funcionário, status de funcionário e revisão de documento. Tipos de documento continuam sem validação. Enum no JSON somente pelo nome.
+- Validação: `@Valid` nos corpos de parceiro, tipo de documento, funcionário, status de funcionário e revisão de documento. Enum no JSON somente pelo nome.
 - Nomes: classes, métodos e campos em inglês; comentários, mensagens de erro, descrições Swagger e nomes de testes (`deve...`, `naoDeve...`) em português. Commits antigos em inglês; os novos devem ser em português.
 
 ## Regras de negócio (README) e situação real
@@ -92,9 +92,7 @@ Não trate as lacunas acima como comportamento desejado. Há **regras aprovadas*
 
 | Risco | Onde |
 |---|---|
-| `POST` com `id` existente sobrescreve parceiro ou tipo de documento | `PartnerController.create`, `DocumentTypeController.create` (entidade como corpo + `save`) |
 | CPF antigo com pontuação não colide com o mesmo CPF sem pontuação | índice de `PartnerEmployee.cpf` |
-| `required` nulo causa `NullPointerException` (500) em `/document-types/required` e na verificação de homologação | `DocumentTypeController.getRequiredTypes`, `PartnerEmployeeService.checkHomologation` |
 | Nenhum caminho preenche `expirationDate` | `DocumentService.uploadDocument` e `updateStatus` |
 | XSS armazenado: upload sem validação de tipo e download `inline` com o tipo detectado do arquivo | `DocumentController.downloadFile`, `FileStorageService` |
 | CORS (`http://localhost:5173`) só em dois controllers; `/partners` (`PartnerController`) e tipos de documento ficam sem | `PartnerEmployeeController` e `DocumentController` têm `@CrossOrigin` |

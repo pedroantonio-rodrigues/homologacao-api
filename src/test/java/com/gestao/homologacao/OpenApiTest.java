@@ -68,5 +68,10 @@ class OpenApiTest extends ApiIntegrationTest {
         schemaDoCorpo(api, caminhos.path("/partners").path("post")).path("properties")
                 .fieldNames().forEachRemaining(campos::add);
         Assertions.assertEquals(List.of("companyName", "cnpj"), campos);
+
+        List<String> camposDocType = new ArrayList<>();
+        schemaDoCorpo(api, caminhos.path("/document-types").path("post")).path("properties")
+                .fieldNames().forEachRemaining(camposDocType::add);
+        Assertions.assertEquals(List.of("name", "required"), camposDocType);
     }
 }
