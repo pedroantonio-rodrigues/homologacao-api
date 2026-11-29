@@ -12,10 +12,10 @@ Impedir que trabalhadores terceirizados executem serviços sem a documentação 
 
 ## O que você pode fazer
 Depende da tarefa recebida (detalhes e condições na seção 7 do `CONTRIBUTING.md`):
-- **Consulta:** revisar e propor, sem alterar arquivos.
-- **Orquestrado pelo Claude:** ler e escrever arquivos no clone indicado; não executar comandos de terminal.
+- **Consulta:** revisar e propor, sem alterar arquivos nem o GitHub.
+- **Orquestrado pelo Claude** (com ou sem o dono presente): ler e escrever arquivos no clone indicado; não executar comandos de terminal.
 - **Autônomo, conduzido pelo dono:** implementar em `DEV-N`, fazer push dessa branch e abrir PR.
-- **Revisor:** somente em sessão nova; com todas as condições atendidas, fazer merge na `develop`.
+- **Revisor:** somente em sessão nova; depois do veredito `APROVADO` e com todas as condições atendidas, comentar o veredito e fazer merge na `develop`.
 
 Sem instrução clara, atue como consulta.
 

@@ -71,11 +71,11 @@ O Gemini, usado pela Antigravity CLI (`agy`), colabora no desenvolvimento a pedi
 | Forma | Quem faz o quê |
 |---|---|
 | Consultiva | Segunda revisão, opinião de desenho, casos de teste e propostas |
-| Orquestrada pelo Claude | O Claude aciona o `agy`, que só lê e escreve arquivos em um clone isolado; o Claude roda testes, git e GitHub |
+| Orquestrada pelo Claude | O Claude aciona o `agy`, **inclusive sem o dono presente** e sem ampliar as permissões dele; o `agy` só lê e escreve arquivos em um clone isolado, e o Claude roda testes, git e GitHub |
 | Autônoma, conduzida pelo dono | O `agy` implementa em `DEV-N`, faz push dessa branch e abre o PR; o dono aprova cada comando |
 
 ### Revisão e merge pelo Gemini
-Permitidos somente com **todas** as condições:
+Feitos em sessão conduzida pelo dono, que aprova os comandos. As restrições do roteiro do revisor (somente leitura, sem comentários nem merge) valem durante toda a análise; **somente depois do veredito `APROVADO`** ficam permitidos o comentário no PR, o merge na `develop`, o fechamento da issue e a atualização do quadro. Continuam valendo as exceções da seção 4. Permitidos somente com **todas** as condições:
 - revisão em **sessão nova**, sem o histórico da implementação;
 - roteiro de `.claude/agents/revisor-codigo.md`, com o veredito e o hash do commit comentados no PR;
 - CI verde no mesmo commit;
