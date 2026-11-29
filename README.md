@@ -4,8 +4,9 @@ API REST para **homologação de funcionários de empresas parceiras** (terceiri
 
 ## Stack
 
-- Java 17 + Spring Boot (Web, Data JPA, Validation, Security)
-- PostgreSQL (H2 nos testes)
+- Java 21 + Spring Boot (Web, Data JPA, Validation, Security)
+- PostgreSQL 18, com schema versionado pelo Flyway
+- Testcontainers (PostgreSQL) nos testes
 - Swagger / OpenAPI via springdoc
 - Lombok
 - Armazenamento de arquivos em disco local (`uploads/`)
@@ -13,24 +14,64 @@ API REST para **homologação de funcionários de empresas parceiras** (terceiri
 ## Como rodar
 
 ### Pré-requisitos
-- JDK 17
-- PostgreSQL acessível em `localhost:5432` com o banco `homologacao_db`
+- JDK 21 (`JAVA_HOME` apontando para ele)
+- Docker em execução (para o PostgreSQL local e para os testes)
+- PostgreSQL 18 acessível, com o banco `homologacao_db`
 
-Exemplo com Docker:
+Para usar o JDK 21 apenas no terminal atual, sem mudar a configuração da máquina:
 
 ```bash
-docker run -d --name homologacao-db \
-  -e POSTGRES_DB=homologacao_db \
-  -e POSTGRES_USER=postgres \
-  -e POSTGRES_PASSWORD=senha_forte \
-  -p 5432:5432 postgres:16
+export JAVA_HOME="/c/caminho/do/jdk-21"       # Git Bash, Linux, macOS
+$env:JAVA_HOME = "C:\caminho\do\jdk-21"       # PowerShell
 ```
 
-### Executar
+### 1. Configurar as credenciais
+
+Copie `.env.example` para `.env` na raiz do projeto e ajuste os valores:
 
 ```bash
-./mvnw spring-boot:run      # Linux/macOS
-mvnw.cmd spring-boot:run    # Windows
+cp .env.example .env
+```
+
+O `.env` é ignorado pelo git. A aplicação o carrega por `spring.config.import`, a partir do **diretório de trabalho** (rode os comandos na raiz do projeto; na IDE, mantenha a raiz como *working directory*). Variáveis de ambiente do sistema têm prioridade sobre o arquivo. O arquivo segue o formato `.properties`: `CHAVE=valor`, sem aspas e com barra invertida duplicada.
+
+### 2. Banco de dados
+
+Para criar um banco novo com Docker (use a mesma senha definida no `.env`):
+
+```bash
+docker run -d --name homologacao-db -e POSTGRES_DB=homologacao_db -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=defina-sua-senha -p 5432:5432 postgres:18.2
+```
+
+Em um banco vazio não há mais nada a fazer: o Flyway cria o schema na primeira execução.
+
+#### Banco criado antes do Flyway (uma única vez)
+
+Bancos gerados pela versão anterior (`ddl-auto=update`) já têm as tabelas e uma `flyway_schema_history` **vazia**. Com essa tabela presente, o Flyway tenta executar a `V1__baseline.sql` (mesmo com *baseline* ligado) e falha com `relation "partners" already exists`; a transação é desfeita e nada muda. Troque `<container>` pelo nome do seu container (no Git Bash, antes, `export MSYS_NO_PATHCONV=1` para os caminhos `/tmp` não serem convertidos):
+
+1. Faça backup (ele contém dados pessoais: guarde-o fora do repositório):
+   ```bash
+   docker exec <container> pg_dump -U postgres -d homologacao_db -Fc -f /tmp/backup.dump
+   docker cp <container>:/tmp/backup.dump ../homologacao-backup.dump
+   ```
+2. Confirme que o histórico está vazio. O resultado deve ser `0`; se não for, **pare**:
+   ```bash
+   docker exec <container> psql -U postgres -d homologacao_db -c "select count(*) from flyway_schema_history"
+   ```
+3. Remova a tabela vazia:
+   ```bash
+   docker exec <container> psql -U postgres -d homologacao_db -c "drop table flyway_schema_history"
+   ```
+4. No `.env`, ative `FLYWAY_BASELINE_ON_MIGRATE=true` e execute a aplicação. O Flyway registra a versão 1 como *baseline*, sem executar o script nem alterar dados.
+5. **Remova essa linha** do `.env`.
+
+A opção fica desligada por padrão porque, ligada, marca **qualquer** banco não vazio e sem histórico como já estando na versão 1. Apontada para o banco errado, criaria nele a tabela de histórico e aplicaria as migrações seguintes. O `ddl-auto=validate` impede a aplicação de subir se o schema não corresponder às entidades, mas só atua depois do Flyway.
+
+### 3. Executar
+
+```bash
+./mvnw spring-boot:run        # Git Bash, Linux, macOS
+.\mvnw.cmd spring-boot:run    # Windows (PowerShell)
 ```
 
 A API sobe em `http://localhost:8080` e a documentação interativa fica em **`http://localhost:8080/swagger`**.
@@ -38,19 +79,25 @@ A API sobe em `http://localhost:8080` e a documentação interativa fica em **`h
 ### Testes
 
 ```bash
-./mvnw test
+./mvnw verify
 ```
 
-Os testes usam o perfil `test` (`application-test.properties`) com banco H2 em memória.
+Exigem apenas o JDK 21 e o Docker em execução. O Testcontainers cria um PostgreSQL 18 descartável, aplica as migrações e o remove ao final; o banco local não é usado. O mesmo comando roda no GitHub Actions (`.github/workflows/ci.yml`) em pull requests e em pushes para `develop` e `main`.
 
 ### Configuração
 
-| Propriedade | Padrão | Descrição |
+| Variável / propriedade | Padrão | Descrição |
 |---|---|---|
-| `spring.datasource.url` | `jdbc:postgresql://localhost:5432/homologacao_db` | URL do banco |
-| `spring.datasource.username` / `password` | `postgres` / `senha_forte` | Credenciais do banco |
-| `spring.jpa.hibernate.ddl-auto` | `update` | Schema gerado pelo Hibernate |
+| `DB_URL` | obrigatória | URL JDBC do banco |
+| `DB_USERNAME` | obrigatória | Usuário do banco |
+| `DB_PASSWORD` | obrigatória | Senha do banco |
+| `FLYWAY_BASELINE_ON_MIGRATE` | `false` | Somente na adoção do Flyway em um banco já existente |
+| `spring.jpa.hibernate.ddl-auto` | `validate` | O Hibernate apenas confere o schema |
 | `file.upload-dir` | `uploads` | Diretório onde os arquivos enviados são salvos |
+
+### Mudanças de schema
+
+Toda mudança entra em uma nova migração em `src/main/resources/db/migration` (`V2__descricao.sql`, `V3__...`). Não edite uma migração já aplicada.
 
 ## Domínio
 
@@ -146,6 +193,4 @@ src/main/java/com/gestao/homologacao
 ## Limitações conhecidas / próximos passos
 
 - **Sem autenticação:** o `SecurityConfig` libera todas as rotas (`permitAll`) e o CSRF está desabilitado.
-- **Credenciais no `application.properties`:** devem ir para variáveis de ambiente.
 - **Expiração de documentos:** o campo `expirationDate` existe, mas ainda não há rotina que marque documentos como `EXPIRED`.
-- **Migrações:** o Flyway está nas dependências, mas o schema ainda é gerado por `ddl-auto=update`.

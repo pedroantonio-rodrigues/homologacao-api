@@ -13,7 +13,7 @@ Número do pull request e da issue.
 
 ## Passos
 1. Leia `CLAUDE.md`, `CONTRIBUTING.md`, a issue (`gh issue view N`) e o pull request (`gh pr view N`, `gh pr diff N`).
-2. Confirme que a branch local corresponde ao commit do PR e rode `./mvnw -B -ntp verify`. Informe o resultado exato. Confira o CI com `gh pr checks N`, se existir.
+2. Confirme que a branch local corresponde ao commit do PR e rode `./mvnw -B -ntp verify` com `JAVA_HOME` apontando para um JDK 21 (definido apenas no comando) e o Docker ligado (Testcontainers). Informe o resultado exato. Confira o CI com `gh pr checks N`, se existir.
 3. Leia o diff e o código ao redor. Verifique:
    - cada critério de aceite da issue, com evidência;
    - bugs, regressões, transações, concorrência e segurança;

@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # Cancela execucoes antigas apenas em pull requests; pushes em develop e main sempre terminam
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # O id do job e o nome do check exigido na protecao de branch: nao adicionar "name:"
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      # Os testes usam Testcontainers com o Docker ja disponivel no runner
+      - run: ./mvnw -B -ntp verify

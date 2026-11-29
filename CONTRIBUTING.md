@@ -42,7 +42,7 @@ Projeto didático, sem empresa ou pessoas reais, desenvolvido com as melhores pr
 
 - Título igual ao do commit. A descrição traz: o que muda, decisões, como foi verificado, pendências e `Closes #N`.
 - `Closes #N` só fecha a issue automaticamente no merge para a branch padrão (`main`). No merge para `develop`, fechar a issue e mover o card.
-- Antes do merge, o agente **`revisor-codigo`** (`.claude/agents/revisor-codigo.md`) revisa o pull request. O veredito é registrado em um comentário no PR.
+- Antes do merge, o agente **`revisor-codigo`** (`.claude/agents/revisor-codigo.md`) revisa o pull request. Ele é acionado **assim que cada PR é aberto**, sem precisar pedir, em todos os repositórios do projeto, e de novo quando houver commits novos. O veredito é registrado em um comentário no PR.
 - Merge somente com o revisor aprovando, **CI verde** (depois que o CI existir) e **aprovação do dono do projeto**.
 - Depois do merge, conferir que o código chegou à branch de destino.
 
@@ -50,7 +50,7 @@ Projeto didático, sem empresa ou pessoas reais, desenvolvido com as melhores pr
 
 - CI (a partir da Fase 1): `./mvnw verify` em pull requests e em pushes para `develop` e `main`.
 - CD (Fase 8): imagem Docker publicada no GitHub Container Registry a cada versão na `main`.
-- Proteção de `main` e `develop`: pull request e CI verde obrigatórios.
+- Proteção de `main` e `develop` (pull request e check `build-and-test` verde obrigatórios): **ainda não está ativa**; será ativada após o merge da Fase 1.
 
 ## 6. Pronto para revisão
 
