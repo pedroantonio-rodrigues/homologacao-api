@@ -3,7 +3,7 @@
 API REST (`com.gestao.homologacao`) para homologar funcionários de empresas terceirizadas.
 **Objetivo de negócio:** impedir que um trabalhador execute serviços sem a documentação obrigatória em dia (NR-10, NR-35, ASO). Avalie toda mudança por essa ótica: em caso de dúvida, o sistema não deve liberar.
 
-Retrato feito na Fase 0 e atualizado nas Fases 1 e 2 (2026-11-29). Descreve o código como ele **é**. Projeto didático (sem empresa ou pessoas reais), desenvolvido com as melhores práticas de mercado.
+Retrato feito na Fase 0 e atualizado nas Fases 1, 2 e 3B (2026-11-29). Descreve o código como ele **é**. Projeto didático (sem empresa ou pessoas reais), desenvolvido com as melhores práticas de mercado.
 
 ## Stack
 
@@ -44,7 +44,7 @@ Pacotes em `src/main/java/com/gestao/homologacao`:
 
 - `Partner` 1:N `PartnerEmployee` (cascade ALL)
 - `PartnerEmployee` 1:N `Document` e 1:N `PartnerEmployeeHistory` (cascade ALL)
-- `Document` N:1 `DocumentType`; `Document` 1:N `DocumentHistory` (cascade ALL: apagar o documento apaga o histórico dele)
+- `Document` N:1 `DocumentType`; `Document` 1:N `DocumentHistory` (cascade ALL no JPA; a exclusão pela API é bloqueada se o documento não estiver `UNDER_REVIEW` ou se já possuir registro em `DocumentHistory`)
 - Colunas com `NOT NULL`: `document_types.required` (`V3__document_types_required_not_null.sql`). Demais colunas sem `nullable=false`. Unicidade: `PartnerEmployee.cpf` (texto gravado) e o CNPJ do parceiro sem pontuação (índice `uk_partners_cnpj`, `V2__cnpj_unico.sql`).
 
 ### Status
@@ -57,8 +57,8 @@ Pacotes em `src/main/java/com/gestao/homologacao`:
 
 1. `POST /partners` (`companyName`, `cnpj`; nasce `PENDING`) e `POST /document-types` (`name`, `required`).
 2. `POST /partners/{partnerId}/employees` (`name`, `cpf`, `position`) cria em `PENDING_DOCUMENTS`.
-3. `POST /documents/upload` grava o arquivo (nome UUID) e cria o documento em `UNDER_REVIEW`.
-4. `PATCH /documents/{id}/status` (corpo `status`, só `VALID` ou `REJECTED`, e `observation`, obrigatória na rejeição; `DocumentService.updateStatus`) muda o status, grava `DocumentHistory` e chama `PartnerEmployeeService.checkHomologation`.
+3. `POST /documents/upload` grava o arquivo (nome UUID) e cria o documento em `UNDER_REVIEW`. Um novo upload do mesmo tipo cria outro documento e preserva eventual documento rejeitado.
+4. `PATCH /documents/{id}/status` (corpo `status`, só `VALID` ou `REJECTED`, e `observation`, obrigatória na rejeição; `DocumentService.updateStatus`) permite apenas `UNDER_REVIEW` → `VALID` ou `REJECTED` e `VALID` → `REJECTED` (`REJECTED` e `EXPIRED` são finais; repetir o status atual ou voltar a `UNDER_REVIEW` lança `BlockedActionException` sem alterar o documento nem gravar histórico), grava `DocumentHistory` e chama `PartnerEmployeeService.checkHomologation`.
 5. `checkHomologation` ignora quem está `HOMOLOGATED` ou `ACTIVE`; se houver ao menos um tipo obrigatório e um documento `VALID` para cada um, passa a `HOMOLOGATED` e grava histórico. Só promove, nunca rebaixa.
 6. `PATCH /employees/{id}/status` (`PartnerEmployeeService.updateStatus`) aceita qualquer transição, com uma única trava: `ACTIVE` exige estado atual `HOMOLOGATED`.
 
@@ -67,10 +67,10 @@ Demais rotas: `GET /partners` e `GET /employees?status=` (paginadas: `page`, `si
 ## Convenções observadas
 
 - Camadas: controller, service, repository.
-- DTOs com sufixo `RequestDTO`/`ResponseDTO`, classes Lombok `@Getter @Setter`; conversão manual por métodos `convertToResponseDTO` (o mapeamento de documento está duplicado nos dois services).
+- DTOs com sufixo `RequestDTO`/`ResponseDTO`, classes Lombok `@Getter @Setter`; conversão manual por métodos `convertToResponseDTO`, com o mapeamento de documento centralizado em `DocumentResponseDTO.from` (usado por `DocumentService` e `PartnerEmployeeService`, expondo também `observation`).
 - Entidades: `@Getter @Setter`, id `IDENTITY`, enums como `STRING`.
 - Injeção de dependência por construtor.
-- Transações: `jakarta.transaction.Transactional` nos métodos de escrita dos services mais antigos; leituras de funcionário, parceiro e tipos de documento (e `PartnerService`, `DocumentTypeService`) usam a anotação do Spring (`readOnly = true`). `DocumentService.getDocumentsByEmployee` ainda depende de `open-in-view` (ligado por padrão).
+- Transações: `jakarta.transaction.Transactional` nos métodos de escrita de `PartnerEmployeeService`; `PartnerService`, `DocumentTypeService`, `DocumentService` e as leituras de `PartnerEmployeeService` usam a anotação do Spring (`readOnly = true` nas leituras). Em `DocumentService.deleteDocument`, a remoção do arquivo físico ocorre somente após o commit (`TransactionSynchronizationManager.registerSynchronization`).
 - Paginação: sem fetch join de coleção; coleções carregadas em lote (`default_batch_fetch_size`).
 - Erros: tudo em `ApiError` pelo `GlobalExceptionHandler` (estende `ResponseEntityExceptionHandler`). `BlockedActionException` (403) para regra de negócio; `ResourceNotFoundException` e `FileNotFoundException` (404); `ConflictException` e `DataIntegrityViolationException` (409, mensagem genérica no segundo caso); validação, corpo ou parâmetro inválido e `InvalidRequestException` (400); demais `RuntimeException` (500 sem detalhes internos, exceto `FileStorageException`).
 - Validação: `@Valid` nos corpos de parceiro, tipo de documento, funcionário, status de funcionário e revisão de documento. Enum no JSON somente pelo nome.
@@ -82,8 +82,8 @@ Demais rotas: `GET /partners` e `GET /employees?status=` (paginadas: `page`, `si
 |---|---|
 | Só ativar quem está `HOMOLOGATED` | Imposta no PATCH, mas **contornável**: o mesmo PATCH aceita `HOMOLOGATED` manual sem documento algum |
 | Homologar quando houver `VALID` para cada tipo obrigatório | Cumprida na revisão; ignora `expirationDate`; não reavalia quando documento é rejeitado/excluído ou tipos mudam; revisões simultâneas podem não homologar; pode reativar `INACTIVE` como `HOMOLOGATED` |
-| Não excluir documentos de funcionário homologado | **Parcial**: só bloqueia `HOMOLOGATED`; `ACTIVE` e `INACTIVE` podem excluir |
-| Toda mudança de status gera histórico | Cumprida nas mudanças por PATCH e na homologação automática; criação/upload não gera registro inicial e excluir documento apaga o histórico |
+| Não excluir documentos de funcionário homologado | Bloqueia se o funcionário estiver `HOMOLOGATED`, se o documento não estiver `UNDER_REVIEW` ou se já houver histórico em `DocumentHistory` (`ACTIVE` e `INACTIVE` ainda podem excluir documentos em `UNDER_REVIEW` sem histórico); arquivo físico removido apenas após commit |
+| Toda mudança de status gera histórico | Cumprida nas mudanças por PATCH (com transições de documento restritas a `UNDER_REVIEW` → `VALID`/`REJECTED` e `VALID` → `REJECTED`) e na homologação automática; criação/upload não gera registro inicial e a exclusão pela API é bloqueada quando já há histórico |
 | Arquivo com nome UUID, nome original no download, proteção contra path traversal | Cumprida em linhas gerais; nome original com caracteres fora de Latin-1 faz o header `Content-Disposition` ser descartado |
 
 Não trate as lacunas acima como comportamento desejado. Há **regras aprovadas** para a correção na issue #4 (Fase 3: homologação só automática; rejeição ou exclusão de documento obrigatório devolve a `PENDING_DOCUMENTS`; reativação de `INACTIVE`; exclusão só antes da revisão; `POST` com `id` existente; concorrência; `required` nulo) e na issue #6 (Fase 5: expiração e preenchimento de `expirationDate`). Siga o texto das issues; o que elas não cobrem depende de decisão de negócio.

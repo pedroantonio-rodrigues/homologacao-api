@@ -142,19 +142,7 @@ public class PartnerEmployeeService {
         // Convertendo a lista de entidades Document para a lista de DTOs
         if (partnerEmployee.getDocuments() != null) {
             List<DocumentResponseDTO> docDTOs = partnerEmployee.getDocuments().stream()
-                    .map(doc -> {
-                        DocumentResponseDTO d = new DocumentResponseDTO();
-                        d.setId(doc.getId());
-                        d.setFileName(doc.getFileName());
-                        if (doc.getStatus() != null) {
-                            d.setStatus(doc.getStatus().toString());
-                        }
-                        if (doc.getDocumentType() != null) {
-                            d.setTypeName(doc.getDocumentType().getName()); // nome do tipo de documento
-                        }
-                        d.setUploadDate(doc.getUploadDate());
-                        return d;
-                    })
+                    .map(DocumentResponseDTO::from)
                     .toList();
             dto.setDocuments(docDTOs);
         }

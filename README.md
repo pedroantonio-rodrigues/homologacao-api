@@ -203,7 +203,7 @@ Toda mudança entra em uma nova migração em `src/main/resources/db/migration` 
 ### Status
 
 - **Funcionário:** `PENDING_DOCUMENTS` → `HOMOLOGATED` → `ACTIVE` / `INACTIVE`
-- **Documento:** `UNDER_REVIEW` → `VALID` / `REJECTED` (`EXPIRED` também existe no enum)
+- **Documento:** `UNDER_REVIEW` → `VALID` ou `REJECTED`, e `VALID` → `REJECTED`. `REJECTED` e `EXPIRED` são finais (não podem ser alterados nem voltar a `UNDER_REVIEW`).
 
 ## Fluxo de homologação
 
@@ -211,16 +211,17 @@ Toda mudança entra em uma nova migração em `src/main/resources/db/migration` 
 2. Cadastrar os tipos de documento, marcando quais são obrigatórios (`POST /document-types`).
 3. Cadastrar o funcionário no parceiro (`POST /partners/{partnerId}/employees`). Ele começa como `PENDING_DOCUMENTS`.
 4. Enviar os documentos (`POST /documents/upload`). Cada documento entra como `UNDER_REVIEW`.
-5. Revisar cada documento (`PATCH /documents/{id}/status`) como `VALID` ou `REJECTED`; a rejeição exige uma observação. A mudança fica registrada no histórico.
+5. Revisar cada documento (`PATCH /documents/{id}/status`) como `VALID` ou `REJECTED`; a rejeição exige uma observação (exposta na resposta dos documentos). A mudança fica registrada no histórico. Se um documento for rejeitado, um novo upload do mesmo tipo cria outro documento em `UNDER_REVIEW` e mantém o rejeitado.
 6. **Homologação automática:** a cada revisão, o sistema verifica se existe um documento `VALID` para **cada** tipo obrigatório. Se existir, o funcionário passa para `HOMOLOGATED` e a mudança fica registrada no histórico.
 7. Ativar o funcionário (`PATCH /employees/{id}/status` com `ACTIVE`).
 
 ### Regras de negócio
 
 - Só é possível **ativar** um funcionário que já esteja `HOMOLOGATED`.
-- Não é possível **excluir documentos** de um funcionário já homologado.
+- A **exclusão de documentos** só é permitida se o documento estiver em `UNDER_REVIEW`, sem registros de histórico em `DocumentHistory` e se o funcionário não estiver `HOMOLOGATED`. O arquivo físico só é apagado após o commit da transação.
 - Não é possível **excluir tipos de documento** que possuam documentos vinculados.
-- A revisão aceita somente `VALID` ou `REJECTED`; em `REJECTED` a observação é obrigatória.
+- A revisão aceita somente `VALID` ou `REJECTED` (em `REJECTED` a observação é obrigatória) e permite apenas `UNDER_REVIEW` → `VALID` ou `REJECTED`, e `VALID` → `REJECTED`. `REJECTED` e `EXPIRED` são finais; repetir o status atual ou voltar para `UNDER_REVIEW` é bloqueado.
+- Em caso de rejeição, o reenvio (`POST /documents/upload` do mesmo tipo) cria um novo documento e preserva o documento rejeitado.
 - Não há dois parceiros com o mesmo CNPJ nem dois funcionários com o mesmo CPF.
 - Toda mudança de status (documento ou funcionário) gera um registro de histórico.
 - Os arquivos são salvos com nome UUID; o nome original é preservado para o download. Há proteção contra path traversal.
@@ -256,9 +257,9 @@ Toda mudança entra em uma nova migração em `src/main/resources/db/migration` 
 |---|---|---|
 | POST | `/documents/upload` | Upload multipart (`employeeId`, `typeId`, `file`) |
 | GET | `/documents/employee/{employeeId}` | Documentos de um funcionário |
-| PATCH | `/documents/{id}/status` | Revisa o documento (`{ "status", "observation" }`) e dispara a verificação de homologação |
+| PATCH | `/documents/{id}/status` | Revisa o documento (`{ "status", "observation" }`) conforme transições permitidas e dispara a verificação de homologação |
 | GET | `/documents/download/{id}` | Download do arquivo com o nome original |
-| DELETE | `/documents/{id}` | Remove o documento e o arquivo (bloqueado se o funcionário estiver homologado) |
+| DELETE | `/documents/{id}` | Remove o documento e o arquivo após o commit (somente em `UNDER_REVIEW`, sem histórico e se o funcionário não estiver homologado) |
 
 ## Validação dos dados
 
