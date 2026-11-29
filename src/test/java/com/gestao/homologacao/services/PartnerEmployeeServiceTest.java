@@ -161,6 +161,38 @@ class PartnerEmployeeServiceTest {
         assertEquals(EmployeeStatus.HOMOLOGATED, inativo.getPartnerEmployeeHistories().get(0).getNewStatus());
     }
 
+    @Test
+    void deveUsarMotivoPadraoNoPatchENaReativacaoQuandoObservacaoForNulaOuEmBranco() {
+        PartnerEmployee employee = criarFuncionario(1L, EmployeeStatus.HOMOLOGATED);
+        when(partnerEmployeeRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(employee));
+        when(documentTypeRepository.findRequiredIds()).thenReturn(List.of(10L));
+        when(documentRepository.findValidDocumentTypeIdsByEmployeeId(1L)).thenReturn(Set.of(10L));
+        when(partnerEmployeeRepository.save(any(PartnerEmployee.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        EmployeeApprovalRequestDTO ativacao = new EmployeeApprovalRequestDTO();
+        ativacao.setStatus(EmployeeStatus.ACTIVE);
+        ativacao.setObservation("   ");
+        PartnerEmployeeResponseDTO respAtivacao = partnerEmployeeService.updateStatus(1L, ativacao);
+        assertEquals("Ativação manual do funcionário", respAtivacao.getObservation());
+        assertEquals("Ativação manual do funcionário", employee.getObservation());
+        assertEquals("Ativação manual do funcionário", employee.getPartnerEmployeeHistories().get(0).getObservation());
+
+        EmployeeApprovalRequestDTO inativacao = new EmployeeApprovalRequestDTO();
+        inativacao.setStatus(EmployeeStatus.INACTIVE);
+        inativacao.setObservation(null);
+        PartnerEmployeeResponseDTO respInativacao = partnerEmployeeService.updateStatus(1L, inativacao);
+        assertEquals("Inativação manual do funcionário", respInativacao.getObservation());
+        assertEquals("Inativação manual do funcionário", employee.getObservation());
+        assertEquals("Inativação manual do funcionário", employee.getPartnerEmployeeHistories().get(1).getObservation());
+
+        EmployeeReactivationRequestDTO reativacaoEmBranco = new EmployeeReactivationRequestDTO();
+        reativacaoEmBranco.setObservation(" \t ");
+        PartnerEmployeeResponseDTO respReativacao = partnerEmployeeService.reactivate(1L, reativacaoEmBranco);
+        assertEquals("Reativação manual do funcionário", respReativacao.getObservation());
+        assertEquals("Reativação manual do funcionário", employee.getObservation());
+        assertEquals("Reativação manual do funcionário", employee.getPartnerEmployeeHistories().get(2).getObservation());
+    }
+
     private PartnerEmployee criarFuncionario(Long id, EmployeeStatus status) {
         PartnerEmployee employee = new PartnerEmployee();
         employee.setId(id);

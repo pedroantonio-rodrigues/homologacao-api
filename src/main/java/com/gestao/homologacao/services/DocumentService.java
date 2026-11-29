@@ -20,6 +20,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -83,7 +84,7 @@ public class DocumentService {
                 .toList();
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public DocumentResponseDTO updateStatus(Long id, DocumentStatus status, String observation) {
         DocumentRepository.DocumentEmployeeProjection projection = documentRepository.findEmployeeProjectionById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Documento não encontrado com o ID: " + id));
@@ -118,7 +119,7 @@ public class DocumentService {
         return DocumentResponseDTO.from(saved);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void deleteDocument(Long id) {
         DocumentRepository.DocumentEmployeeProjection projection = documentRepository.findEmployeeProjectionById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Documento não encontrado com o ID: " + id));

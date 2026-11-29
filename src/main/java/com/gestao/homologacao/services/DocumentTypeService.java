@@ -8,6 +8,7 @@ import com.gestao.homologacao.exceptions.ResourceNotFoundException;
 import com.gestao.homologacao.repositories.DocumentRepository;
 import com.gestao.homologacao.repositories.DocumentTypeRepository;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
@@ -27,7 +28,7 @@ public class DocumentTypeService {
         this.partnerEmployeeService = partnerEmployeeService;
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public DocumentTypeResponseDTO create(DocumentTypeRequestDTO dto) {
         documentTypeRepository.lockInExclusiveMode();
 
@@ -62,7 +63,7 @@ public class DocumentTypeService {
                 .toList();
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void delete(Long id) {
         documentTypeRepository.lockInExclusiveMode();
 

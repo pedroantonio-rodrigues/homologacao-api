@@ -337,4 +337,61 @@ class DocumentControllerTest extends ApiIntegrationTest {
 
         Assertions.assertEquals(0, contar("documents"));
     }
+
+    @Test
+    void deveDesfazerRevisaoEExclusaoQuandoReavaliacaoFalha() throws Exception {
+        DocumentType aso = criarTipo("ASO", true);
+
+        PartnerEmployee pendente = criarFuncionario("Maria", "52998224725", EmployeeStatus.PENDING_DOCUMENTS);
+        Document docRevisao = criarDocumento(pendente, aso, DocumentStatus.UNDER_REVIEW);
+
+        PartnerEmployee ativo = criarFuncionario("João", "11144477735", EmployeeStatus.ACTIVE);
+        Path arquivoExclusao = Path.of("target/test-uploads/rollback-exclusao.pdf");
+        Files.createDirectories(arquivoExclusao.getParent());
+        Files.writeString(arquivoExclusao, "conteudo");
+        Document docExclusao = criarDocumento(ativo, aso, DocumentStatus.UNDER_REVIEW);
+        jdbcTemplate.update("update documents set file_path = 'rollback-exclusao.pdf' where id = ?",
+                docExclusao.getId());
+
+        jdbcTemplate.execute("""
+                create or replace function falhar_reavaliacao_teste() returns trigger as $$
+                begin
+                    raise exception 'Falha simulada na reavaliacao';
+                end;
+                $$ language plpgsql
+                """);
+        jdbcTemplate.execute("""
+                create trigger trg_falhar_reavaliacao_teste
+                before insert on partner_employee_history
+                for each row execute function falhar_reavaliacao_teste()
+                """);
+
+        try {
+            // Falha na reavaliação durante revisão: desfaz status, observação e histórico do documento
+            esperarErro(enviar(PATCH, rotaDeRevisao(docRevisao),
+                    Map.of("status", "VALID", "observation", "Conferido")), 500);
+
+            Assertions.assertEquals("UNDER_REVIEW", jdbcTemplate.queryForObject(
+                    "select status from documents where id = ?", String.class, docRevisao.getId()));
+            Assertions.assertNull(jdbcTemplate.queryForObject(
+                    "select observation from documents where id = ?", String.class, docRevisao.getId()));
+            Assertions.assertEquals(0, contar("document_history"));
+            Assertions.assertEquals("PENDING_DOCUMENTS", jdbcTemplate.queryForObject(
+                    "select status from partner_employees where id = ?", String.class, pendente.getId()));
+            Assertions.assertEquals(0, contar("partner_employee_history"));
+
+            // Falha na reavaliação durante exclusão: desfaz remoção no banco e preserva o arquivo físico
+            esperarErro(mockMvc.perform(delete("/documents/" + docExclusao.getId())), 500);
+
+            Assertions.assertEquals("UNDER_REVIEW", jdbcTemplate.queryForObject(
+                    "select status from documents where id = ?", String.class, docExclusao.getId()));
+            Assertions.assertTrue(Files.exists(arquivoExclusao));
+            Assertions.assertEquals("ACTIVE", jdbcTemplate.queryForObject(
+                    "select status from partner_employees where id = ?", String.class, ativo.getId()));
+            Assertions.assertEquals(0, contar("partner_employee_history"));
+        } finally {
+            jdbcTemplate.execute("drop function if exists falhar_reavaliacao_teste() cascade");
+            Files.deleteIfExists(arquivoExclusao);
+        }
+    }
 }

@@ -206,6 +206,34 @@ class DocumentServiceTest {
     }
 
     @Test
+    void devePropagarFalhaDaReavaliacaoNaRevisaoENaExclusaoSemApagarArquivoFisico() {
+        Document docRevisao = criarDocumento(DocumentStatus.UNDER_REVIEW, EmployeeStatus.PENDING_DOCUMENTS);
+        configurarBuscaComBloqueio(docRevisao);
+        when(documentRepository.saveAndFlush(any(Document.class))).thenAnswer(inv -> inv.getArgument(0));
+        doThrow(new IllegalStateException("Falha simulada na reavaliação"))
+                .when(partnerEmployeeService).checkHomologation(10L);
+
+        assertThrows(IllegalStateException.class,
+                () -> documentService.updateStatus(1L, DocumentStatus.VALID, "Conferido"));
+
+        Document docExclusao = criarDocumento(DocumentStatus.UNDER_REVIEW, EmployeeStatus.PENDING_DOCUMENTS);
+        configurarBuscaComBloqueio(docExclusao);
+        when(documentHistoryRepository.existsByDocumentId(1L)).thenReturn(false);
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            assertThrows(IllegalStateException.class, () -> documentService.deleteDocument(1L));
+
+            for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
+                sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
+            }
+            verify(fileStorageService, never()).delete(any());
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    @Test
     void naoDeveApagarArquivoQuandoTransacaoNaoFazCommit() {
         Document doc = criarDocumento(DocumentStatus.UNDER_REVIEW, EmployeeStatus.PENDING_DOCUMENTS);
         configurarBuscaComBloqueio(doc);

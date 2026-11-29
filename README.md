@@ -273,7 +273,7 @@ Toda mudança entra em uma nova migração em `src/main/resources/db/migration` 
 | `cnpj` | Obrigatório: 14 caracteres **sem máscara**, numérico ou alfanumérico (letras maiúsculas nas 12 primeiras posições, 2 dígitos numéricos no fim), dígitos verificadores corretos, sem sequência repetida |
 | `status` da revisão de documento | Obrigatório: `VALID` ou `REJECTED` (`UNDER_REVIEW` e `EXPIRED` recebem 400) |
 | `status` do funcionário (`PATCH`) | Obrigatório; aceita apenas `ACTIVE` ou `INACTIVE` (`HOMOLOGATED`, `PENDING_DOCUMENTS` e repetição do status atual recebem 403) |
-| `observation` | Até 255 caracteres; obrigatória (não pode estar em branco) na rejeição de documento; opcional nas demais rotas (inclusive em `/employees/{id}/reactivation`) |
+| `observation` | Até 255 caracteres; obrigatória (não pode estar em branco) na rejeição de documento; opcional nas demais rotas (no `PATCH` de status e na reativação de funcionário, quando omitida ou em branco, é gravado um motivo padrão no funcionário e no histórico) |
 | Status no JSON | Somente pelo nome (números são recusados) |
 
 O dígito verificador do CNPJ segue o cálculo da Receita Federal para o formato alfanumérico (IN RFB 2.229/2024): módulo 11 com o valor de cada caractere igual ao código ASCII menos 48. Fontes: [perguntas e respostas da Receita Federal](https://www.gov.br/receitafederal/pt-br/centrais-de-conteudo/publicacoes/perguntas-e-respostas/cnpj/cnpj-alfanumerico.pdf) e [manual de cálculo do Serpro](https://serpro.gov.br/menu/noticias/videos/calculodvcnpjalfanaumerico.pdf).

@@ -175,7 +175,6 @@ class PartnerEmployeeControllerTest extends ApiIntegrationTest {
 
     @Test
     void naoDeveAtivarFuncionarioNaoHomologado() throws Exception {
-        DocumentType aso = criarTipo("ASO", true);
         for (EmployeeStatus inicial : List.of(EmployeeStatus.PENDING_DOCUMENTS, EmployeeStatus.INACTIVE)) {
             limparBanco();
             DocumentType tipo = criarTipo("ASO", true);
@@ -187,7 +186,6 @@ class PartnerEmployeeControllerTest extends ApiIntegrationTest {
                     jdbcTemplate.queryForObject("select status from partner_employees", String.class));
             Assertions.assertEquals(0, contar("partner_employee_history"));
         }
-        Assertions.assertNotNull(aso);
     }
 
     @ParameterizedTest
@@ -251,8 +249,10 @@ class PartnerEmployeeControllerTest extends ApiIntegrationTest {
         mockMvc.perform(post("/employees/" + semCorpo.getId() + "/reactivation"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("PENDING_DOCUMENTS"))
+                .andExpect(jsonPath("$.observation").value("Reativação manual do funcionário"))
                 .andExpect(jsonPath("$.histories[0].oldStatus").value("INACTIVE"))
-                .andExpect(jsonPath("$.histories[0].newStatus").value("PENDING_DOCUMENTS"));
+                .andExpect(jsonPath("$.histories[0].newStatus").value("PENDING_DOCUMENTS"))
+                .andExpect(jsonPath("$.histories[0].observation").value("Reativação manual do funcionário"));
 
         // Com JSON vazio e sem nenhum tipo obrigatório no sistema
         limparBanco();
@@ -262,7 +262,9 @@ class PartnerEmployeeControllerTest extends ApiIntegrationTest {
 
         enviar(POST, "/employees/" + semTipoObrigatorio.getId() + "/reactivation", Map.of())
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("PENDING_DOCUMENTS"));
+                .andExpect(jsonPath("$.status").value("PENDING_DOCUMENTS"))
+                .andExpect(jsonPath("$.observation").value("Reativação manual do funcionário"))
+                .andExpect(jsonPath("$.histories[0].observation").value("Reativação manual do funcionário"));
 
         Assertions.assertEquals(1, contar("partner_employee_history"));
     }
@@ -315,5 +317,60 @@ class PartnerEmployeeControllerTest extends ApiIntegrationTest {
         esperarErroNoCampo(enviar(PATCH, "/employees/" + employee.getId() + "/status",
                 Map.of("status", "INACTIVE", "observation", "a".repeat(256))), "observation");
         Assertions.assertEquals(0, contar("partner_employee_history"));
+    }
+
+    @Test
+    void deveGravarMotivoPadraoNoFuncionarioENoHistoricoQuandoObservacaoAusenteOuEmBranco() throws Exception {
+        for (String observacaoJson : List.of("", ", \"observation\": null", ", \"observation\": \"\"", ", \"observation\": \"   \"")) {
+            limparBanco();
+            DocumentType aso = criarTipo("ASO", true);
+            PartnerEmployee employee = criarFuncionario("Maria", CPF, EmployeeStatus.HOMOLOGATED);
+            criarDocumento(employee, aso, DocumentStatus.VALID);
+
+            // Ativação sem observação ou em branco
+            enviar(PATCH, "/employees/" + employee.getId() + "/status",
+                    "{\"status\": \"ACTIVE\"" + observacaoJson + "}")
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.observation").value("Ativação manual do funcionário"))
+                    .andExpect(jsonPath("$.histories[0].observation").value("Ativação manual do funcionário"));
+
+            Assertions.assertEquals("Ativação manual do funcionário",
+                    jdbcTemplate.queryForObject("select observation from partner_employees where id = ?",
+                            String.class, employee.getId()));
+            Assertions.assertEquals("Ativação manual do funcionário",
+                    jdbcTemplate.queryForObject("select observation from partner_employee_history order by id desc limit 1",
+                            String.class));
+
+            // Inativação sem observação ou em branco
+            enviar(PATCH, "/employees/" + employee.getId() + "/status",
+                    "{\"status\": \"INACTIVE\"" + observacaoJson + "}")
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.observation").value("Inativação manual do funcionário"))
+                    .andExpect(jsonPath("$.histories[1].observation").value("Inativação manual do funcionário"));
+
+            Assertions.assertEquals("Inativação manual do funcionário",
+                    jdbcTemplate.queryForObject("select observation from partner_employees where id = ?",
+                            String.class, employee.getId()));
+            Assertions.assertEquals("Inativação manual do funcionário",
+                    jdbcTemplate.queryForObject("select observation from partner_employee_history order by id desc limit 1",
+                            String.class));
+
+            // Reativação com observação nula ou em branco (ou JSON vazio)
+            String corpoReativacao = observacaoJson.isEmpty()
+                    ? "{}"
+                    : "{" + observacaoJson.substring(2) + "}";
+            enviar(POST, "/employees/" + employee.getId() + "/reactivation", corpoReativacao)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("HOMOLOGATED"))
+                    .andExpect(jsonPath("$.observation").value("Reativação manual do funcionário"))
+                    .andExpect(jsonPath("$.histories[2].observation").value("Reativação manual do funcionário"));
+
+            Assertions.assertEquals("Reativação manual do funcionário",
+                    jdbcTemplate.queryForObject("select observation from partner_employees where id = ?",
+                            String.class, employee.getId()));
+            Assertions.assertEquals("Reativação manual do funcionário",
+                    jdbcTemplate.queryForObject("select observation from partner_employee_history order by id desc limit 1",
+                            String.class));
+        }
     }
 }

@@ -15,6 +15,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
@@ -29,6 +30,10 @@ public class PartnerEmployeeService {
     private static final Logger logger = LoggerFactory.getLogger(PartnerEmployeeService.class);
 
     private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+
+    private static final String DEFAULT_ACTIVATION_REASON = "Ativação manual do funcionário";
+    private static final String DEFAULT_INACTIVATION_REASON = "Inativação manual do funcionário";
+    private static final String DEFAULT_REACTIVATION_REASON = "Reativação manual do funcionário";
 
     private static final List<String> SORTABLE_FIELDS = List.of("id", "name", "cpf", "position", "status");
 
@@ -47,26 +52,26 @@ public class PartnerEmployeeService {
         this.partnerRepository = partnerRepository;
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void lockTypesForStatusDecision() {
         documentTypeRepository.lockInShareMode();
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public PartnerEmployee lockForStatusDecision(Long employeeId) {
         documentTypeRepository.lockInShareMode();
         return partnerEmployeeRepository.findByIdForUpdate(employeeId)
                 .orElseThrow(() -> new ResourceNotFoundException("Funcionário não encontrado com o ID: " + employeeId));
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void checkHomologation(Long employeeId) {
         PartnerEmployee employee = lockForStatusDecision(employeeId);
         List<Long> requiredTypeIds = documentTypeRepository.findRequiredIds();
         evaluateEmployeeStatus(employee, requiredTypeIds);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void reevaluateAllEmployees() {
         documentTypeRepository.lockInShareMode();
         List<PartnerEmployee> employees = partnerEmployeeRepository.findAllOrderByIdForUpdate();
@@ -113,11 +118,13 @@ public class PartnerEmployeeService {
             return employee;
         }
 
+        String effectiveObservation = resolveObservation(observation, "Alteração de status para " + newStatus);
+
         PartnerEmployeeHistory history = new PartnerEmployeeHistory();
         history.setOldStatus(oldStatus);
         history.setNewStatus(newStatus);
         history.setChangeDate(LocalDateTime.now());
-        history.setObservation(observation);
+        history.setObservation(effectiveObservation);
         history.setPartnerEmployee(employee);
 
         if (employee.getPartnerEmployeeHistories() == null) {
@@ -126,9 +133,16 @@ public class PartnerEmployeeService {
         employee.getPartnerEmployeeHistories().add(history);
 
         employee.setStatus(newStatus);
-        employee.setObservation(observation);
+        employee.setObservation(effectiveObservation);
 
         return partnerEmployeeRepository.save(employee);
+    }
+
+    private String resolveObservation(String observation, String defaultReason) {
+        if (observation == null || observation.isBlank()) {
+            return defaultReason;
+        }
+        return observation;
     }
 
     public PartnerEmployeeResponseDTO convertToResponseDTO(PartnerEmployee partnerEmployee) {
@@ -177,7 +191,7 @@ public class PartnerEmployeeService {
         return dto;
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public PartnerEmployeeResponseDTO updateStatus(Long id, EmployeeApprovalRequestDTO dto) {
         PartnerEmployee employee = lockForStatusDecision(id);
 
@@ -206,11 +220,16 @@ public class PartnerEmployeeService {
             }
         }
 
-        PartnerEmployee savedEmployee = changeStatus(employee, targetStatus, dto.getObservation());
+        String defaultReason = targetStatus == EmployeeStatus.ACTIVE
+                ? DEFAULT_ACTIVATION_REASON
+                : DEFAULT_INACTIVATION_REASON;
+        String reason = resolveObservation(dto.getObservation(), defaultReason);
+
+        PartnerEmployee savedEmployee = changeStatus(employee, targetStatus, reason);
         return convertToResponseDTO(savedEmployee);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public PartnerEmployeeResponseDTO reactivate(Long id, EmployeeReactivationRequestDTO dto) {
         PartnerEmployee employee = lockForStatusDecision(id);
 
@@ -220,9 +239,10 @@ public class PartnerEmployeeService {
 
         List<Long> requiredTypeIds = documentTypeRepository.findRequiredIds();
         EmployeeStatus targetStatus = resolveStatusByEligibility(employee.getId(), requiredTypeIds);
-        String observation = dto != null ? dto.getObservation() : null;
+        String rawObservation = dto != null ? dto.getObservation() : null;
+        String reason = resolveObservation(rawObservation, DEFAULT_REACTIVATION_REASON);
 
-        PartnerEmployee savedEmployee = changeStatus(employee, targetStatus, observation);
+        PartnerEmployee savedEmployee = changeStatus(employee, targetStatus, reason);
         return convertToResponseDTO(savedEmployee);
     }
 
